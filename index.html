@@ -120,7 +120,7 @@
   <div id="group-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head"><div><span class="eyebrow">COMMUNAUTÉ PRIVÉE</span><h2 id="group-modal-title">Créer un groupe</h2></div><button class="close-btn" data-close="group-modal">×</button></div>
-      <form id="create-group-form"><label for="group-name">Nom du groupe</label><input id="group-name" maxlength="32" placeholder="Ex. Les motivés 2027" required><button class="btn btn-primary btn-wide" type="submit">Créer le groupe</button></form>
+      <form id="create-group-form"><label for="group-name">Nom du groupe</label><input id="group-name" maxlength="32" placeholder="Ex. Les motivés 2027" required><label for="group-activity">Objectif du groupe</label><select id="group-activity"><option value="challenge2027">🏆 Challenge 2027 — jour 1 : 1 pompe, jour 2 : 2 pompes…</option><option value="podium">🥇 Podium — qui fait le plus de pompes aujourd'hui ?</option></select><p class="muted small" id="activity-help">Objectif pré-enregistré : chaque jour de 2027, le nombre de pompes du jour.</p><button class="btn btn-primary btn-wide" type="submit">Créer le groupe</button></form>
       <form id="join-group-form" class="hidden"><label for="invite-code">Code d'invitation</label><input id="invite-code" maxlength="8" autocapitalize="characters" placeholder="AB12CD34" required><button class="btn btn-primary btn-wide" type="submit">Rejoindre le groupe</button></form>
       <div id="group-modal-message" class="notice hidden"></div>
     </div>

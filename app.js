@@ -35,6 +35,7 @@ document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()
 document.querySelectorAll("[data-open-tab]").forEach(b=>b.addEventListener("click",()=>openTab(b.dataset.openTab)));
 document.querySelectorAll("[data-close]").forEach(b=>b.addEventListener("click",()=>hide(b.dataset.close)));
 $("create-group-open").addEventListener("click",()=>openGroupModal("create"));
+$("group-activity").addEventListener("change",e=>{$("activity-help").textContent=e.target.value==="podium"?"Session podium : invite tes amis avec le code, chacun enregistre librement ses pompes du jour, le plus haut total gagne.":"Objectif pré-enregistré : chaque jour de 2027, le nombre de pompes du jour.";});
 $("join-group-open").addEventListener("click",()=>openGroupModal("join"));
 $("create-group-form").addEventListener("submit",createGroup);
 $("join-group-form").addEventListener("submit",joinGroup);
@@ -105,7 +106,9 @@ function renderGroups(){
   home.innerHTML=`<div class="group-card"><b>${safeText(state.groups[0].name)}</b><p class="muted small">${state.groups.length} groupe(s) rejoint(s)</p><button class="text-btn" data-open-tab="groups">Ouvrir mes groupes →</button></div>`;home.querySelector("button").onclick=()=>openTab("groups");
   state.groups.forEach(g=>{
     const el=document.createElement("article");el.className="group-card";
-    el.innerHTML=`<div class="group-card-head"><h3>${safeText(g.name)}</h3><span class="group-code">CODE ${safeText(g.inviteCode||"—")}</span></div><div class="member-list" id="members-${g.id}"><span class="muted small">Chargement des membres…</span></div>`;
+    const podium=g.activity==="podium";
+    el.innerHTML=`<div class="group-card-head"><h3>${podium?"🥇":"🏆"} ${safeText(g.name)}</h3><span class="group-code">CODE ${safeText(g.inviteCode||"—")}</span></div><p class="muted small">${podium?"Podium du jour — le plus de pompes gagne":"Challenge 2027 — jour 1 : 1 pompe, jour 2 : 2 pompes…"}</p><div class="member-list" id="members-${g.id}"><span class="muted small">Chargement des membres…</span></div>${podium?`<form class="podium-add"><input type="number" min="1" max="1000" placeholder="Pompes faites" required><button class="btn btn-primary" type="submit">＋ Ajouter</button></form>`:""}`;
+    if(podium)el.querySelector(".podium-add").addEventListener("submit",e=>addPodiumReps(e,g));
     list.appendChild(el);loadGroupMembers(g,el.querySelector(".member-list"));
   });
 }
@@ -113,15 +116,35 @@ async function loadGroupMembers(group,container){
   try{
     const snap=await getDocs(collection(db,"groups",group.id,"members"));const members=snap.docs;
     const todayLog=dateKey(today);container.innerHTML="";
+    const rows=[];
     for(const m of members){
-      const data=m.data();let completed=false;
-      try{const day=await getDoc(doc(db,"groups",group.id,"members",m.id,"days",todayLog));completed=day.exists()&&day.data().completed===true;}catch{}
-      const row=document.createElement("div");row.className="member-row";
-      row.innerHTML=`<span>${safeText(data.displayName||"Participant")}${m.id===state.user.uid?" (toi)":""}</span><span class="member-status ${completed?"":"pending"}">${completed?"✓ Séance validée":"En attente"}</span>`;
-      container.appendChild(row);
+      const data=m.data();let completed=false,count=0;
+      try{const day=await getDoc(doc(db,"groups",group.id,"members",m.id,"days",todayLog));if(day.exists()){completed=day.data().completed===true;count=day.data().count||0;}}catch{}
+      rows.push({id:m.id,name:data.displayName||"Participant",completed,count});
     }
+    if(group.activity==="podium")rows.sort((a,b)=>b.count-a.count);
+    rows.forEach((r,i)=>{
+      const row=document.createElement("div");row.className="member-row";
+      const medal=group.activity==="podium"?["🥇","🥈","🥉"][i]||`${i+1}.`:"";
+      const status=group.activity==="podium"?`${r.count} pompe${r.count>1?"s":""} aujourd'hui`:(r.completed?"✓ Séance validée":"En attente");
+      row.innerHTML=`<span>${medal} ${safeText(r.name)}${r.id===state.user.uid?" (toi)":""}</span><span class="member-status ${r.completed||r.count?"":"pending"}">${status}</span>`;
+      container.appendChild(row);
+    });
     if(!members.length)container.textContent="Aucun membre.";
   }catch(e){container.textContent="Impossible de charger les membres. Vérifie les règles Firestore.";}
+}
+async function addPodiumReps(e,group){
+  e.preventDefault();const input=e.target.querySelector("input"),n=parseInt(input.value,10);
+  if(!n||n<1)return;const button=e.target.querySelector("button");button.disabled=true;
+  try{
+    const key=dateKey(today),uid=state.user.uid,ref=doc(db,"groups",group.id,"members",uid,"days",key);
+    await runTransaction(db,async tx=>{
+      const old=await tx.get(ref),total=(old.exists()?(old.data().count||0):0)+n;
+      tx.set(ref,{date:key,day:0,count:total,completed:false,updatedAt:serverTimestamp()});
+    });
+    input.value="";renderGroups();toast(`+${n} pompes ajoutées au podium !`);
+  }catch(err){toast(`Erreur : ${err.message}`);}
+  finally{button.disabled=false;}
 }
 function openGroupModal(mode){
   $("group-modal-title").textContent=mode==="create"?"Créer un groupe":"Rejoindre un groupe";
@@ -136,7 +159,7 @@ async function createGroup(e){
     await runTransaction(db,async tx=>{
       const inviteRef=doc(db,"inviteCodes",code), existing=await tx.get(inviteRef);
       if(existing.exists())throw new Error("CODE_COLLISION");
-      tx.set(groupRef,{name,ownerUid:uid,inviteCode:code,createdAt:serverTimestamp()});
+      tx.set(groupRef,{name,ownerUid:uid,inviteCode:code,activity:$("group-activity").value,createdAt:serverTimestamp()});
       tx.set(inviteRef,{groupId:groupRef.id,createdAt:serverTimestamp()});
       tx.set(doc(db,"groups",groupRef.id,"members",uid),{uid,displayName:state.user.displayName||"Participant",inviteCode:code,joinedAt:serverTimestamp()});
       tx.set(doc(db,"users",uid,"memberships",groupRef.id),{groupId:groupRef.id,joinedAt:serverTimestamp()});
@@ -193,6 +216,7 @@ async function finishSession(){
       tx.set(userDay,payload);
       // Copie du statut et du compte dans chaque groupe de l'utilisateur.
       for(const group of state.groups){
+        if(group.activity==="podium")continue;
         tx.set(doc(db,"groups",group.id,"members",uid,"days",key),payload);
       }
     });
