@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#090d0b">
+  <meta name="description" content="PUSH-UP 365 — le challenge de pompes 2027 avec compteur intelligent et groupes privés.">
+  <title>PUSH-UP 365</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="PUSH-UP 365 accueil">
+      <span class="brand-mark">P</span><span>PUSH-UP <b>365</b></span>
+    </a>
+    <div class="top-actions">
+      <span id="connection-state" class="connection"><i></i> Hors ligne</span>
+      <button id="install-btn" class="icon-btn hidden" title="Installer l'application" aria-label="Installer"><span>⇩</span></button>
+      <button id="profile-btn" class="avatar hidden" aria-label="Profil">?</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="welcome-screen" class="welcome panel">
+      <div class="eyebrow"><span class="pulse"></span> LE CHALLENGE 2027</div>
+      <h1>Un jour.<br><span>Une pompe de plus.</span></h1>
+      <p class="lead">Un défi progressif sur 365 jours. Compte tes répétitions avec la caméra et avance avec ton groupe d'amis.</p>
+      <div class="welcome-art" aria-hidden="true">
+        <div class="art-ring ring-one"></div><div class="art-ring ring-two"></div>
+        <div class="art-number">365<span>JOURS</span></div>
+        <div class="art-spark">✳</div>
+      </div>
+      <div class="privacy-note"><span>⌁</span><div><b>Ta caméra reste privée</b><small>La détection se fait sur ton appareil. Aucune vidéo n'est envoyée.</small></div></div>
+      <button id="google-login" class="btn btn-primary btn-wide"><span class="google-g">G</span> Continuer avec Google</button>
+      <p class="fineprint">En te connectant, tu acceptes les règles du challenge et la politique de confidentialité.</p>
+      <div id="firebase-warning" class="notice notice-warn hidden"></div>
+    </section>
+
+    <section id="app-screen" class="hidden">
+      <div class="dashboard-head">
+        <div><div class="eyebrow"><span class="pulse"></span> CHALLENGE OFFICIEL</div><h1>Salut <span id="user-firstname">Champion</span><span class="green-dot">.</span></h1><p id="today-label" class="muted">Ton objectif du jour</p></div>
+        <div class="day-chip"><small>JOUR</small><b id="day-number">—</b><small>/ 365</small></div>
+      </div>
+
+      <section class="hero-card">
+        <div class="hero-top"><span class="tag">OBJECTIF DU JOUR</span><span id="day-date" class="muted small">—</span></div>
+        <div class="target-line"><strong id="daily-target">—</strong><span>pompes</span></div>
+        <div class="progress-track"><div id="daily-progress" class="progress-fill"></div></div>
+        <div class="progress-meta"><span id="daily-progress-text">0 effectuée</span><span id="daily-percent">0 %</span></div>
+        <div id="daily-status" class="daily-status">Séance non enregistrée</div>
+        <button id="start-session" class="btn btn-primary btn-wide"><span>◎</span> ENREGISTRER MA SÉANCE</button>
+        <p class="camera-caption">Caméra · Détection des mouvements en direct</p>
+      </section>
+
+      <div class="stats-grid">
+        <article class="stat-card"><span class="stat-icon">↗</span><b id="total-reps">0</b><small>Pompes enregistrées</small></article>
+        <article class="stat-card"><span class="stat-icon">▦</span><b id="days-done">0</b><small>Jours validés</small></article>
+        <article class="stat-card"><span class="stat-icon">♧</span><b id="group-count">0</b><small>Groupes</small></article>
+      </div>
+
+      <nav class="tabs" aria-label="Navigation">
+        <button class="tab active" data-tab="home">Accueil</button>
+        <button class="tab" data-tab="groups">Mes groupes</button>
+        <button class="tab" data-tab="calendar">Calendrier</button>
+        <button class="tab" data-tab="profile">Profil</button>
+      </nav>
+
+      <section id="tab-home" class="tab-panel">
+        <div class="section-title"><div><span class="eyebrow">TON PARCOURS</span><h2>En route vers 365</h2></div><span class="muted small">2027</span></div>
+        <div class="year-card"><div class="year-top"><span>Progression annuelle</span><b id="year-percent">0 %</b></div><div class="progress-track"><div id="year-progress" class="progress-fill"></div></div><div class="year-bottom"><span id="year-done">0 jour validé</span><span>31 décembre 2027</span></div></div>
+        <div class="section-title compact"><div><span class="eyebrow">ESPRIT D'ÉQUIPE</span><h2>Ton groupe</h2></div><button class="text-btn" data-open-tab="groups">Voir tout →</button></div>
+        <div id="home-groups" class="empty-card">Tu n'as pas encore rejoint de groupe.<br><button class="text-btn" data-open-tab="groups">Créer ou rejoindre un groupe →</button></div>
+      </section>
+
+      <section id="tab-groups" class="tab-panel hidden">
+        <div class="section-title"><div><span class="eyebrow">À PLUSIEURS, C'EST MIEUX</span><h2>Mes groupes</h2></div></div>
+        <div class="group-actions"><button id="create-group-open" class="btn btn-primary">＋ Créer un groupe</button><button id="join-group-open" class="btn btn-secondary">Rejoindre avec un code</button></div>
+        <div id="groups-list" class="stack"></div>
+      </section>
+
+      <section id="tab-calendar" class="tab-panel hidden">
+        <div class="section-title"><div><span class="eyebrow">365 JOURS</span><h2>Ton calendrier</h2></div></div>
+        <div class="calendar-legend"><span><i class="legend-done"></i> Validé</span><span><i class="legend-today"></i> Aujourd'hui</span><span><i class="legend-empty"></i> À venir / non validé</span></div>
+        <div id="calendar-grid" class="calendar-grid"></div>
+        <p class="fineprint">Les objectifs sont calculés selon le numéro du jour dans l'année 2027. Tu peux te reposer : une journée non validée n'est pas une faute.</p>
+      </section>
+
+      <section id="tab-profile" class="tab-panel hidden">
+        <div class="section-title"><div><span class="eyebrow">TON COMPTE</span><h2>Profil</h2></div></div>
+        <div class="profile-card"><div id="profile-avatar" class="profile-avatar">?</div><div><b id="profile-name">—</b><small id="profile-email" class="muted">—</small></div></div>
+        <div class="settings-list"><button id="signout-btn" class="setting-row">Se déconnecter <span>→</span></button></div>
+        <p class="fineprint">La caméra est utilisée uniquement pendant une séance active. Les images sont analysées localement et ne sont ni enregistrées ni transmises.</p>
+      </section>
+    </section>
+  </main>
+
+  <footer><span>PUSH-UP 365</span><span>FAIS DE TON MIEUX. RESTE À L'ÉCOUTE DE TON CORPS.</span></footer>
+
+  <!-- Camera session modal -->
+  <div id="camera-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="camera-title">
+    <div class="modal-card camera-card">
+      <div class="modal-head"><div><span class="eyebrow">SÉANCE EN COURS</span><h2 id="camera-title">Compteur intelligent</h2></div><button class="close-btn" data-close="camera-modal" aria-label="Fermer">×</button></div>
+      <div class="camera-frame">
+        <video id="camera-video" autoplay playsinline muted></video>
+        <canvas id="camera-overlay"></canvas>
+        <div id="camera-placeholder" class="camera-placeholder"><div class="camera-symbol">◎</div><b>Préparation de la caméra</b><small>Place l'appareil de façon à voir ton corps entier de profil.</small></div>
+        <div id="camera-state" class="camera-state">Initialisation…</div>
+      </div>
+      <div class="counter-row"><div><small>POMPES DÉTECTÉES</small><strong id="live-count">0</strong></div><div class="counter-target"><small>OBJECTIF</small><b id="live-target">0</b></div></div>
+      <div class="camera-hint" id="camera-hint">Place-toi de profil, avec les épaules, les coudes et les poignets visibles.</div>
+      <div class="modal-actions"><button id="stop-camera" class="btn btn-secondary">Arrêter</button><button id="finish-session" class="btn btn-primary" disabled>Terminer et enregistrer</button></div>
+      <p class="fineprint">Le comptage est automatique. Une répétition n'est ajoutée qu'après détection d'une descente puis d'un retour en position haute. Arrête-toi si tu ressens une douleur ou un malaise.</p>
+    </div>
+  </div>
+
+  <!-- Create / join group modal -->
+  <div id="group-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head"><div><span class="eyebrow">COMMUNAUTÉ PRIVÉE</span><h2 id="group-modal-title">Créer un groupe</h2></div><button class="close-btn" data-close="group-modal">×</button></div>
+      <form id="create-group-form"><label for="group-name">Nom du groupe</label><input id="group-name" maxlength="32" placeholder="Ex. Les motivés 2027" required><button class="btn btn-primary btn-wide" type="submit">Créer le groupe</button></form>
+      <form id="join-group-form" class="hidden"><label for="invite-code">Code d'invitation</label><input id="invite-code" maxlength="8" autocapitalize="characters" placeholder="AB12CD34" required><button class="btn btn-primary btn-wide" type="submit">Rejoindre le groupe</button></form>
+      <div id="group-modal-message" class="notice hidden"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

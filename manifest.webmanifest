@@ -1,0 +1,19 @@
+{
+  "name": "PUSH-UP 365",
+  "short_name": "PUSH-UP 365",
+  "description": "Le challenge de pompes 2027",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090d0b",
+  "theme_color": "#090d0b",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
