@@ -69,7 +69,7 @@ service cloud.firestore {
       allow list: if false;
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['groupId','createdAt'])
-        && exists(/databases/$(database)/documents/groups/$(request.resource.data.groupId))
+        && existsAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId))
         && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.ownerUid == request.auth.uid;
       allow update, delete: if false;
     }

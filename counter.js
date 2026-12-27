@@ -2,14 +2,16 @@
 // Les frames vidéo sont traitées dans le navigateur et ne sont jamais téléversées.
 // Import paresseux : MediaPipe ne doit pas bloquer le chargement de l'app
 // (bouton Google, état de connexion) si le CDN est lent ou injoignable.
+// Version 0.10.21 : la 0.10.22 n'a jamais été publiée sur npm.
+const MEDIAPIPE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
 let PoseLandmarker, FilesetResolver;
 async function loadMediaPipe() {
   if (!PoseLandmarker) {
-    ({ PoseLandmarker, FilesetResolver } = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22"));
+    ({ PoseLandmarker, FilesetResolver } = await import(`${MEDIAPIPE}/vision_bundle.mjs`));
   }
 }
 
-const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm";
+const WASM = `${MEDIAPIPE}/wasm`;
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 
 export class PushupCounter {
@@ -22,6 +24,7 @@ export class PushupCounter {
     this.canvas = null;
     this.ctx = null;
     this.running = false;
+    this.stopped = false;
     this.count = 0;
     this.phase = "up";
     this.lowFrames = 0;
@@ -29,6 +32,13 @@ export class PushupCounter {
     this.lastRepAt = 0;
     this.raf = 0;
     this.lastVideoTime = -1;
+  }
+
+  // Si l'utilisateur ferme la fenêtre pendant le chargement, tout est libéré.
+  checkStopped() {
+    if (!this.stopped) return;
+    this.stop();
+    throw new Error("Caméra arrêtée.");
   }
 
   async start(video, canvas) {
@@ -40,27 +50,45 @@ export class PushupCounter {
       audio: false,
       video: { facingMode: "user", width: { ideal: 960 }, height: { ideal: 540 } }
     });
+    this.checkStopped();
     video.srcObject = this.stream;
     await new Promise((resolve, reject) => {
       video.onloadedmetadata = resolve;
       video.onerror = () => reject(new Error("Impossible de lire la caméra."));
       setTimeout(() => reject(new Error("La caméra met trop de temps à démarrer.")), 12000);
     });
+    this.checkStopped();
     await video.play();
     this.onStatus("Chargement du modèle de détection…");
-    await loadMediaPipe();
-    const vision = await FilesetResolver.forVisionTasks(WASM);
-    this.landmarker = await PoseLandmarker.createFromOptions(vision, {
-      baseOptions: { modelAssetPath: MODEL, delegate: "GPU" },
+    await this.loadModel();
+    this.checkStopped();
+    this.running = true;
+    this.onStatus("Place-toi de profil, corps visible.");
+    this.loop();
+  }
+
+  async loadModel() {
+    const options = delegate => ({
+      baseOptions: { modelAssetPath: MODEL, delegate },
       runningMode: "VIDEO",
       numPoses: 1,
       minPoseDetectionConfidence: 0.55,
       minPosePresenceConfidence: 0.55,
       minTrackingConfidence: 0.55
     });
-    this.running = true;
-    this.onStatus("Place-toi de profil, corps visible.");
-    this.loop();
+    try {
+      await loadMediaPipe();
+      const vision = await FilesetResolver.forVisionTasks(WASM);
+      try {
+        this.landmarker = await PoseLandmarker.createFromOptions(vision, options("GPU"));
+      } catch (e) {
+        // Certains appareils refusent le mode GPU : on repasse sur le processeur.
+        this.landmarker = await PoseLandmarker.createFromOptions(vision, options("CPU"));
+      }
+    } catch (e) {
+      console.error("Chargement de la détection impossible", e);
+      throw new Error("Impossible de charger la détection. Vérifie ta connexion puis réessaie.");
+    }
   }
 
   loop = () => {
@@ -95,11 +123,15 @@ export class PushupCounter {
       if (s > score) { score = s; chosen = c; }
     }
     const [si, ei, wi, hi] = chosen;
-    const shoulder=pose[si], elbow=pose[ei], wrist=pose[wi], hip=pose[hi];
-    if ([shoulder,elbow,wrist,hip].some(p => !p || (p.visibility ?? 0) < .48)) {
+    const points=[pose[si], pose[ei], pose[wi], pose[hi]];
+    if (points.some(p => !p || (p.visibility ?? 0) < .48)) {
       this.onStatus("Épaules, coudes et poignets doivent rester visibles.");
       return;
     }
+    // MediaPipe donne x et y entre 0 et 1 : on rétablit les proportions de l'image,
+    // sinon les angles sont faussés quand le téléphone est en portrait.
+    const ratio = (this.video?.videoWidth / this.video?.videoHeight) || 1;
+    const [shoulder,elbow,wrist,hip] = points.map(p => ({ x: p.x*ratio, y: p.y }));
     const angle = this.angle(shoulder, elbow, wrist);
     const rawSlope = Math.abs(Math.atan2(hip.y-shoulder.y, hip.x-shoulder.x) * 180/Math.PI);
     const bodySlope = Math.min(rawSlope, Math.abs(180-rawSlope));
@@ -162,6 +194,7 @@ export class PushupCounter {
 
   stop() {
     this.running=false;
+    this.stopped=true;
     cancelAnimationFrame(this.raf);
     if (this.stream) this.stream.getTracks().forEach(t=>t.stop());
     if (this.video) { this.video.pause(); this.video.srcObject=null; }
