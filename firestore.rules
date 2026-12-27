@@ -1,0 +1,77 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function isMember(groupId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+    }
+    function isOwner(groupId) {
+      return signedIn() &&
+        get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid;
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if isSelf(uid);
+      allow delete: if false;
+      match /days/{dayId} {
+        allow read: if isSelf(uid);
+        allow create, update: if isSelf(uid)
+          && request.resource.data.keys().hasOnly(['date','day','count','completed','updatedAt'])
+          && request.resource.data.count is int
+          && request.resource.data.count >= 0
+          && request.resource.data.day is int
+          && request.resource.data.day >= 1
+          && request.resource.data.day <= 365;
+        allow delete: if false;
+      }
+      match /memberships/{groupId} {
+        allow read: if isSelf(uid);
+        allow create: if isSelf(uid) && existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(uid));
+        allow delete: if isSelf(uid);
+        allow update: if false;
+      }
+    }
+
+    match /groups/{groupId} {
+      allow read: if isMember(groupId);
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['name','ownerUid','inviteCode','createdAt']);
+      allow update, delete: if isOwner(groupId);
+      match /members/{uid} {
+        allow read: if isMember(groupId);
+        allow create: if isSelf(uid)
+          && existsAfter(/databases/$(database)/documents/groups/$(groupId))
+          && request.resource.data.inviteCode is string
+          && existsAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.inviteCode))
+          && getAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.inviteCode)).data.groupId == groupId;
+        allow update: if isSelf(uid) && isMember(groupId);
+        allow delete: if isSelf(uid) || isOwner(groupId);
+        match /days/{dayId} {
+          allow read: if isMember(groupId);
+          allow create, update: if isSelf(uid) && isMember(groupId)
+            && request.resource.data.count is int
+            && request.resource.data.count >= 0
+            && request.resource.data.day is int
+            && request.resource.data.day >= 1
+            && request.resource.data.day <= 365;
+          allow delete: if false;
+        }
+      }
+    }
+
+    // Un code d'invitation permet à un utilisateur connecté de retrouver le groupe.
+    // Les codes ne doivent pas être considérés comme des secrets d'authentification.
+    match /inviteCodes/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['groupId','createdAt'])
+        && exists(/databases/$(database)/documents/groups/$(request.resource.data.groupId))
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.ownerUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
