@@ -1,6 +1,13 @@
 // Détection de pose locale avec MediaPipe Pose Landmarker.
 // Les frames vidéo sont traitées dans le navigateur et ne sont jamais téléversées.
-import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22";
+// Import paresseux : MediaPipe ne doit pas bloquer le chargement de l'app
+// (bouton Google, état de connexion) si le CDN est lent ou injoignable.
+let PoseLandmarker, FilesetResolver;
+async function loadMediaPipe() {
+  if (!PoseLandmarker) {
+    ({ PoseLandmarker, FilesetResolver } = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22"));
+  }
+}
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
@@ -41,6 +48,7 @@ export class PushupCounter {
     });
     await video.play();
     this.onStatus("Chargement du modèle de détection…");
+    await loadMediaPipe();
     const vision = await FilesetResolver.forVisionTasks(WASM);
     this.landmarker = await PoseLandmarker.createFromOptions(vision, {
       baseOptions: { modelAssetPath: MODEL, delegate: "GPU" },
