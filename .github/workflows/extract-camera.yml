@@ -1,0 +1,46 @@
+name: Extraction correction caméra
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extraire les fichiers de la correction caméra
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/extract
+          mkdir -p /tmp/extract
+          unzip -o pushup-camera.zip -d /tmp/extract
+          echo "Contenu du zip :"
+          find /tmp/extract -type f | sort
+          SRC=/tmp/extract
+          if [ ! -f "$SRC/index.html" ]; then
+            FOUND=$(find /tmp/extract -type f -name index.html | head -n 1)
+            test -n "$FOUND"
+            SRC=$(dirname "$FOUND")
+          fi
+          echo "Source : $SRC"
+          for f in index.html style.css app.js counter.js sw.js assets/pose_landmarker_full.task; do
+            test -f "$SRC/$f"
+          done
+          cp "$SRC/index.html" "$SRC/style.css" "$SRC/app.js" "$SRC/counter.js" "$SRC/sw.js" .
+          mkdir -p assets
+          cp "$SRC/assets/pose_landmarker_full.task" assets/pose_landmarker_full.task
+          rm pushup-camera.zip
+          rm .github/workflows/extract-camera.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- index.html style.css app.js counter.js sw.js assets/pose_landmarker_full.task pushup-camera.zip .github/workflows/extract-camera.yml
+          git status --short
+          if git diff --cached --name-only | grep -E '^(firebase\.js|firestore\.rules)$'; then
+            echo "Fichier protégé modifié, arrêt."
+            exit 1
+          fi
+          git commit -m "Correction compteur caméra"
+          git push
