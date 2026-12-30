@@ -11,10 +11,12 @@ jobs:
       - name: Extraire le zip v7 à la racine
         run: |
           set -e
-          unzip -o "browser-download-20261230T094642.004827360Z-0-push-up-365-fichiers-modifies.zip" index.html camera.js camera.css sw.js version.js
+          unzip -l "browser-download-20261230T094642.004827360Z-0-push-up-365-fichiers-modifies.zip"
+          unzip -j -o "browser-download-20261230T094642.004827360Z-0-push-up-365-fichiers-modifies.zip"
           rm "browser-download-20261230T094642.004827360Z-0-push-up-365-fichiers-modifies.zip" .github/workflows/extract-v7.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
+          git status --short
           git commit -m "Correction compteur caméra v7"
           git push
