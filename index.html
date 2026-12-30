@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
+  <!-- Dégradé commun aux anneaux : hors des onglets, sinon il disparaît quand l'onglet est masqué -->
+  <svg class="shared-defs" width="0" height="0" aria-hidden="true"><defs><linearGradient id="ring-colors" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b7ff35"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs></svg>
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div>
   <header class="topbar">
     <a class="brand" href="#" aria-label="PUSH-UP 365 accueil">
@@ -43,24 +45,30 @@
       <section id="tab-home" class="tab-panel">
         <div class="dashboard-head">
           <div><div class="eyebrow"><span class="pulse"></span> CHALLENGE OFFICIEL</div><h1>Salut <span id="user-firstname">Champion</span><span class="green-dot">.</span></h1><p id="today-label" class="muted">Ton objectif du jour</p></div>
-          <div class="day-chip"><small>JOUR</small><b id="day-number">—</b><small>/ 365</small></div>
+          <div id="day-chip" class="day-chip"><small>JOUR</small><b id="day-number">—</b><small>/ 365</small></div>
         </div>
 
-        <section class="hero-card">
-          <div class="hero-top"><span class="tag">OBJECTIF DU JOUR</span><span id="day-date" class="muted small">—</span></div>
-          <div class="target-line"><strong id="daily-target">—</strong><span>pompes</span></div>
-          <div class="progress-track"><div id="daily-progress" class="progress-fill"></div></div>
-          <div class="progress-meta"><span id="daily-progress-text">0 effectuée</span><span id="daily-percent">0 %</span></div>
-          <div id="daily-status" class="daily-status">Séance non enregistrée</div>
-          <button id="start-session" class="btn btn-primary btn-wide"><span>◎</span> ENREGISTRER MA SÉANCE</button>
+        <section id="hero-card" class="hero-card">
+          <div class="hero-top"><span id="hero-tag" class="tag">OBJECTIF DU JOUR</span><span id="day-date" class="muted small">—</span></div>
+          <div class="hero-ring">
+            <svg viewBox="0 0 200 200" aria-hidden="true">
+              <circle class="ring-track" cx="100" cy="100" r="88"/><circle id="daily-ring" class="ring-value" cx="100" cy="100" r="88" pathLength="100"/>
+            </svg>
+            <div class="hero-count"><strong id="daily-count">—</strong><span id="daily-target">—</span></div>
+          </div>
+          <div id="daily-status" class="daily-status">—</div>
+          <button id="start-session" class="btn btn-primary btn-wide btn-camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6H7l1.5-2h7L17 6h1.5A2.5 2.5 0 0 1 21 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.6"/></svg><span id="start-session-label">FAIRE MES POMPES</span></button>
           <button id="test-camera" class="text-btn test-camera" type="button">Tester la caméra sans rien enregistrer</button>
-          <p class="camera-caption">Caméra · Détection des mouvements en direct</p>
         </section>
 
+        <div class="section-title compact"><div><span class="eyebrow">CETTE SEMAINE</span><h2>Ta semaine</h2></div></div>
+        <div id="week-strip" class="week-strip"></div>
+
         <div class="stats-grid">
-          <article class="stat-card"><span class="stat-icon">↗</span><b id="total-reps">0</b><small>Pompes enregistrées</small></article>
-          <article class="stat-card"><span class="stat-icon">▦</span><b id="days-done">0</b><small>Jours validés</small></article>
-          <article class="stat-card"><span class="stat-icon">♧</span><b id="group-count">0</b><small>Groupes</small></article>
+          <article class="stat-card"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M3.5 9v6M18 7v10M20.5 9v6M6 12h12"/></svg></span><b id="total-reps">0</b><small>Pompes enregistrées</small></article>
+          <article class="stat-card"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg></span><b id="days-done">0</b><small>Jours validés</small></article>
+          <article class="stat-card violet"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.6 3.4 5.5 5.4 5.5 10.5a5.5 5.5 0 0 1-11 0c0-2 .9-3.3 2-4.3.2 1.5.9 2.3 1.7 2.6C9.9 8.6 10.3 5.2 12 3z"/></svg></span><b id="streak-days">0</b><small>Jours d'affilée</small></article>
+          <article class="stat-card violet"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M15.5 5.3a3.5 3.5 0 0 1 0 6.4M17.8 14.6c2.3.8 3.7 2.8 3.7 5.4"/></svg></span><b id="group-count">0</b><small>Groupes</small></article>
         </div>
 
         <div class="section-title"><div><span class="eyebrow">TON PARCOURS</span><h2>En route vers 365</h2></div><button class="text-btn" data-open-tab="calendar">Calendrier →</button></div>
@@ -89,12 +97,11 @@
             <p id="podium-message" class="podium-message" role="status"></p>
           </section>
 
-          <form id="podium-form" class="podium-form">
-            <div class="podium-form-head"><label id="podium-reps-label" for="podium-reps">Pompes que tu viens de faire</label><span>Ton total : <b id="podium-mine">—</b></span></div>
-            <div class="podium-input"><input id="podium-reps" type="number" inputmode="numeric" min="1" max="1000" placeholder="Ex. 15" required><button id="podium-submit" class="btn btn-primary" type="submit">Ajouter</button></div>
-            <div id="podium-quick" class="podium-quick"><button type="button" data-add="5">+5</button><button type="button" data-add="10">+10</button><button type="button" data-add="20">+20</button><button type="button" data-add="50">+50</button></div>
-            <button id="podium-fix" class="text-btn" type="button">Corriger mon total du jour</button>
-          </form>
+          <section class="podium-go">
+            <div><small>Ton total du jour</small><b id="podium-mine">—</b></div>
+            <button id="podium-camera" class="btn btn-primary btn-camera" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6H7l1.5-2h7L17 6h1.5A2.5 2.5 0 0 1 21 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.6"/></svg><span>FAIRE MES POMPES</span></button>
+            <p>La caméra compte et ajoute chaque pompe toute seule.</p>
+          </section>
 
           <h3 class="podium-subtitle">Classement du jour</h3>
           <div id="podium-list" class="podium-list"></div>
@@ -107,8 +114,8 @@
 
       <section id="tab-calendar" class="tab-panel hidden">
         <div class="section-title"><div><span class="eyebrow">365 JOURS</span><h2>Ton calendrier</h2></div></div>
-        <div class="calendar-legend"><span><i class="legend-done"></i> Validé</span><span><i class="legend-today"></i> Aujourd'hui</span><span><i class="legend-empty"></i> À venir / non validé</span></div>
-        <div id="calendar-grid" class="calendar-grid"></div>
+        <div class="calendar-legend"><span><i class="legend-done"></i> Validé</span><span><i class="legend-partial"></i> Commencé</span><span><i class="legend-today"></i> Aujourd'hui</span><span><i class="legend-empty"></i> À venir / non validé</span></div>
+        <div id="calendar-grid" class="calendar-months"></div>
         <p class="fineprint">Les objectifs sont calculés selon le numéro du jour dans l'année 2027. Tu peux te reposer : une journée non validée n'est pas une faute.</p>
       </section>
 
@@ -131,20 +138,41 @@
   </nav>
 
   <!-- Camera session modal -->
-  <div id="camera-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="camera-title">
-    <div class="modal-card camera-card">
-      <div class="modal-head"><div><span id="camera-eyebrow" class="eyebrow">SÉANCE EN COURS</span><h2 id="camera-title">Compteur intelligent</h2></div><button class="close-btn" data-close="camera-modal" aria-label="Fermer">×</button></div>
-      <div class="camera-frame">
+  <div id="camera-modal" class="camera-modal hidden" role="dialog" aria-modal="true" aria-labelledby="camera-title">
+    <div class="cam-top">
+      <div><span id="camera-eyebrow" class="eyebrow">SÉANCE EN COURS</span><h2 id="camera-title">Compteur caméra</h2></div>
+      <div class="cam-tools">
+        <button id="camera-sound" class="close-btn" type="button" aria-pressed="true" aria-label="Couper le son"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="sound-on" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/><path class="sound-off" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+        <button class="close-btn" type="button" data-close="camera-modal" aria-label="Terminer et fermer">×</button>
+      </div>
+    </div>
+    <div class="cam-body">
+      <div id="camera-frame" class="camera-frame" data-phase="wait">
         <video id="camera-video" autoplay playsinline muted></video>
         <canvas id="camera-overlay"></canvas>
-        <div id="camera-placeholder" class="camera-placeholder"><div class="camera-symbol">◎</div><b>Préparation de la caméra</b><small>Place l'appareil de façon à voir ton corps entier de profil.</small></div>
-        <div id="camera-state" class="camera-state">Initialisation…</div>
+        <div class="depth" aria-hidden="true"><i id="depth-fill"></i></div>
+        <div id="rep-burst" class="rep-burst" aria-hidden="true">+1</div>
+        <div id="camera-state" class="camera-state" role="status">Préparation…</div>
+        <div id="camera-placeholder" class="camera-placeholder">
+          <svg class="setup-art" viewBox="0 0 260 110" aria-hidden="true"><path class="floor" d="M8 96h244"/><path class="phone" d="M24 94l7-42h13l-7 42z"/><path class="view" d="M46 66l44-34M46 76l44 16"/><circle class="body" cx="112" cy="42" r="9"/><path class="body" d="M126 52l102 40M130 54l-6 40M124 94h-9"/></svg>
+          <b id="camera-loading">Préparation de la caméra…</b>
+          <small>Pose le téléphone au sol, contre un mur, à 1,5 ou 2 mètres. De face ou de profil, avec les épaules et les mains dans l'image. Le premier chargement peut prendre quelques secondes.</small>
+        </div>
       </div>
-      <div class="counter-row"><div><small>POMPES DÉTECTÉES</small><strong id="live-count">0</strong></div><div class="counter-target"><small id="live-target-label">OBJECTIF</small><b id="live-target">0</b></div></div>
-      <div class="camera-hint" id="camera-hint">Place-toi de profil, avec les épaules, les coudes et les poignets visibles.</div>
-      <div class="modal-actions"><button id="stop-camera" class="btn btn-secondary">Arrêter</button><button id="finish-session" class="btn btn-primary" disabled>Terminer et enregistrer</button></div>
-      <p class="fineprint">Le comptage est automatique. Une répétition n'est ajoutée qu'après détection d'une descente puis d'un retour en position haute. Arrête-toi si tu ressens une douleur ou un malaise.</p>
+      <div class="cam-panel">
+        <div class="live-ring">
+          <svg viewBox="0 0 200 200" aria-hidden="true"><circle class="ring-track" cx="100" cy="100" r="88"/><circle id="live-ring" class="ring-value" cx="100" cy="100" r="88" pathLength="100"/></svg>
+          <div class="hero-count"><strong id="live-count" aria-live="polite">0</strong></div>
+        </div>
+        <div class="cam-side">
+          <div id="live-info" class="live-info"><div><small>Total du jour</small><b id="live-total">0</b></div><div><small>Objectif</small><b id="live-target">0</b></div></div>
+          <p id="camera-save" class="camera-save"></p>
+          <p id="camera-diag" class="camera-diag hidden"></p>
+        </div>
+        <div class="cam-actions"><button id="undo-rep" class="btn btn-secondary" type="button" disabled>Retirer la dernière</button><button id="finish-session" class="btn btn-primary" type="button">Terminer</button></div>
+      </div>
     </div>
+    <p class="fineprint">Une pompe compte quand tu descends assez bas puis que tu remontes bras tendus, les mains au sol. Arrête-toi si tu ressens une douleur ou un malaise.</p>
   </div>
 
   <!-- Create / join group modal -->

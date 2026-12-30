@@ -6,13 +6,12 @@ import {
 import { PushupCounter } from "./counter.js";
 
 const $ = id => document.getElementById(id);
-const state = { user:null, profile:null, groups:[], days:{}, counter:null, sessionCount:0, deferredInstall:null, tab:"home", cameraTest:false, podiumId:null, podiumFix:false, podiumLoad:0 };
+const state = { user:null, profile:null, groups:[], days:{}, counter:null, deferredInstall:null, tab:"home", session:null, queue:{}, sound:true, podiumId:null, podiumLoad:0 };
 let today = new Date();
 const dateKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const start2027 = new Date(2027,0,1), end2027 = new Date(2028,0,1);
 const dayOfYear = d => Math.floor((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())-Date.UTC(d.getFullYear(),0,1))/86400000)+1;
 const challengeDay = d => d >= start2027 && d < end2027 ? dayOfYear(d) : null;
-const targetFor = d => challengeDay(d);
 const safeText = s => String(s ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const plural = (n,word) => `${n} ${word}${n>1?"s":""}`;
 const isPodium = g => g.activity==="podium";
@@ -23,7 +22,7 @@ function toast(message){$("toast").textContent=message;$("toast").classList.add(
 function show(id){$(id).classList.remove("hidden");}
 function hide(id){$(id).classList.add("hidden");}
 function setConnection(online){$("connection-state").innerHTML=`<i style="background:${online?"var(--green)":"#ff7777"}"></i> ${online?"En ligne":"Hors ligne"}`;}
-window.addEventListener("online",()=>setConnection(true));window.addEventListener("offline",()=>setConnection(false));setConnection(navigator.onLine);
+window.addEventListener("online",()=>{setConnection(true);flushReps();});window.addEventListener("offline",()=>setConnection(false));setConnection(navigator.onLine);
 
 if ("serviceWorker" in navigator) window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();state.deferredInstall=e;show("install-btn");});
@@ -37,7 +36,7 @@ $("signout-btn").addEventListener("click",async()=>{if(auth)await signOut(auth);
 $("profile-btn").addEventListener("click",()=>openTab("profile"));
 document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>openTab(b.dataset.tab)));
 document.querySelectorAll("[data-open-tab]").forEach(b=>b.addEventListener("click",()=>openTab(b.dataset.openTab)));
-document.querySelectorAll("[data-close]").forEach(b=>b.addEventListener("click",()=>b.dataset.close==="camera-modal"?closeCamera(false):hide(b.dataset.close)));
+document.querySelectorAll("[data-close]").forEach(b=>b.addEventListener("click",()=>b.dataset.close==="camera-modal"?finishSession():hide(b.dataset.close)));
 $("create-group-open").addEventListener("click",()=>openGroupModal("create"));
 $("group-activity").addEventListener("change",updateActivityHelp);
 $("join-group-open").addEventListener("click",()=>openGroupModal("join"));
@@ -47,13 +46,12 @@ $("create-podium-open").addEventListener("click",()=>openGroupModal("create",tru
 $("join-podium-open").addEventListener("click",()=>openGroupModal("join",true));
 $("podium-refresh").addEventListener("click",()=>renderPodium());
 $("podium-invite").addEventListener("click",invitePodium);
-$("podium-form").addEventListener("submit",savePodiumReps);
-$("podium-fix").addEventListener("click",()=>setPodiumFix(!state.podiumFix));
-$("podium-quick").addEventListener("click",e=>{const add=Number(e.target.dataset.add);if(add)$("podium-reps").value=Math.min(1000,(parseInt($("podium-reps").value,10)||0)+add);});
+$("podium-camera").addEventListener("click",()=>startSession(false));
 $("start-session").addEventListener("click",()=>startSession(false));
 $("test-camera").addEventListener("click",()=>startSession(true));
-$("stop-camera").addEventListener("click",()=>closeCamera(false));
-$("finish-session").addEventListener("click",finishSession);
+$("finish-session").addEventListener("click",()=>finishSession());
+$("undo-rep").addEventListener("click",undoRep);
+$("camera-sound").addEventListener("click",()=>setSound(!state.sound));
 
 function authError(e){const code=e?.code||"";return ({ "auth/unauthorized-domain":"Ajoute le domaine GitHub Pages dans Firebase Authentication > Paramètres > Domaines autorisés.","auth/popup-blocked":"Autorise les fenêtres pop-up pour te connecter avec Google.","auth/popup-closed-by-user":"Connexion annulée."})[code]||`Erreur Firebase : ${e?.message||"inconnue"}`;}
 function openTab(tab){
@@ -77,7 +75,11 @@ function refreshToday(){
   today=now;if(state.user)render();return true;
 }
 setInterval(refreshToday,30000);
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&!refreshToday())renderTab();});
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState!=="visible"){flushReps();return;}
+  if(state.counter){resumeCamera();return;}
+  if(!refreshToday())renderTab();
+});
 function localProfile(user){return {displayName:user.displayName||"Participant",photoURL:user.photoURL||"",email:user.email||""};}
 async function loadProfile(user){
   const ref=doc(db,"users",user.uid), snap=await getDoc(ref);
@@ -105,33 +107,69 @@ async function onLogin(user){
   $("profile-name").textContent=user.displayName||"Participant";$("profile-email").textContent=user.email||"";
   $("profile-avatar").textContent=(user.displayName||"?").slice(0,1).toUpperCase();
   try{state.podiumId=localStorage.getItem("pushup365-podium");}catch{}
-  render();openTab("home");
+  loadQueue();render();openTab("home");
+  // Pompes comptées sans connexion la dernière fois : on les envoie maintenant.
+  if(Object.keys(state.queue).length)flushReps().then(ok=>{if(ok)render();});
+}
+// Total du jour : ce qui est dans Firestore + ce qui attend d'être envoyé.
+const countOn = key => Math.max(0,(state.days[key]?.count||0)+(state.queue[key]||0));
+function setRing(id,ratio){
+  const c=$(id), pct=Math.max(0,Math.min(100,ratio*100));
+  c.style.strokeDashoffset=100-pct;c.style.opacity=pct>0.5?1:0;
+}
+function streak(){
+  let n=0;const d=new Date(today);
+  if(!state.days[dateKey(d)]?.completed)d.setDate(d.getDate()-1);
+  while(state.days[dateKey(d)]?.completed){n++;d.setDate(d.getDate()-1);}
+  return n;
 }
 function render(){
-  const d=challengeDay(today), key=dateKey(today), log=state.days[key], target=d||0, count=log?.count||0;
-  $("day-number").textContent=d??"—";$("daily-target").textContent=target||"—";
+  renderHome();renderCalendar();renderHomeGroups();renderTab();
+}
+function renderHome(){
+  const d=challengeDay(today), key=dateKey(today), target=d||0, count=countOn(key), done=!!d&&count>=target;
+  const daysLeft=Math.round((Date.UTC(2027,0,1)-Date.UTC(today.getFullYear(),today.getMonth(),today.getDate()))/86400000);
+  $("day-number").textContent=d??"—";$("day-chip").classList.toggle("hidden",!d);
   $("day-date").textContent=today.toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
-  $("today-label").textContent=d?"Ton objectif du jour":"Le challenge commence le 1er janvier 2027";
-  $("daily-progress-text").textContent=`${count} / ${target} effectuée${count>1?"s":""}`;
-  $("daily-percent").textContent=target?`${Math.min(100,Math.round(count/target*100))} %`:"—";
-  $("daily-progress").style.width=target?`${Math.min(100,count/target*100)}%`:"0%";
-  $("daily-status").textContent=log?.completed?"Séance du jour enregistrée ✓":(d?"Séance non enregistrée":"Le challenge n'est pas encore commencé.");
-  $("start-session").disabled=!d || !!log?.completed;
-  $("start-session").textContent=log?.completed?"✓ SÉANCE ENREGISTRÉE":"◎ ENREGISTRER MA SÉANCE";
-  const logs=Object.values(state.days), total=logs.reduce((s,x)=>s+(x.count||0),0), done=logs.filter(x=>x.completed).length;
-  $("total-reps").textContent=total;$("days-done").textContent=done;$("group-count").textContent=state.groups.length;
-  const pct=Math.round(done/365*100);$("year-percent").textContent=pct+"%";$("year-progress").style.width=pct+"%";$("year-done").textContent=`${done} jour${done===1?"":"s"} validé${done===1?"":"s"}`;
-  renderCalendar();renderHomeGroups();renderTab();
+  $("today-label").textContent=d?(done?"Objectif du jour atteint":"Ton objectif du jour"):(daysLeft>0?"Le challenge commence le 1er janvier 2027":"Le challenge 2027 est terminé");
+  $("hero-tag").textContent=d?"OBJECTIF DU JOUR":"COMPTE À REBOURS";
+  $("daily-count").textContent=d?count:(daysLeft>0?`J-${daysLeft}`:"Fini");
+  $("daily-target").textContent=d?`sur ${plural(target,"pompe")}`:(daysLeft>0?"avant le jour 1":"Bravo");
+  setRing("daily-ring",d?count/target:(daysLeft>0?Math.max(0,1-daysLeft/31):1));
+  $("hero-card").classList.toggle("done",done);
+  const canRecord=!!d||podiums().length>0;
+  $("daily-status").textContent=d?(done?`Validé, ${count>target?`${count-target} en plus`:"rien à ajouter"} ✓`:count?`Encore ${plural(target-count,"pompe")}`:"La caméra compte, tout s’ajoute tout seul."):(canRecord?"En attendant, tes pompes comptent pour le Podium.":"En attendant, crée une session Podium pour t’échauffer.");
+  $("start-session").disabled=!canRecord;$("start-session-label").textContent=done?"CONTINUER À LA CAMÉRA":"FAIRE MES POMPES";
+  const logs=Object.values(state.days), total=logs.reduce((s,x)=>s+(x.count||0),0), doneDays=logs.filter(x=>x.completed).length;
+  $("total-reps").textContent=total;$("days-done").textContent=doneDays;$("streak-days").textContent=streak();$("group-count").textContent=state.groups.length;
+  const pct=Math.round(doneDays/365*100);$("year-percent").textContent=pct+"%";$("year-progress").style.width=pct+"%";$("year-done").textContent=`${doneDays} jour${doneDays===1?"":"s"} validé${doneDays===1?"":"s"}`;
+  renderWeek();
+}
+function renderWeek(){
+  const monday=new Date(today);monday.setDate(today.getDate()-(today.getDay()+6)%7);
+  $("week-strip").innerHTML=["L","M","M","J","V","S","D"].map((letter,i)=>{
+    const date=new Date(monday);date.setDate(monday.getDate()+i);
+    const key=dateKey(date), d=challengeDay(date), count=countOn(key), done=!!d&&count>=d;
+    const cls=["week-day",done?"done":"",key===dateKey(today)?"today":"",d?"":"off"].join(" ");
+    return `<div class="${cls}" title="${date.toLocaleDateString("fr-FR")}"><small>${letter}</small><span style="--p:${d?Math.min(100,count/d*100):0}%"><b>${done?"✓":d??"·"}</b></span></div>`;
+  }).join("");
 }
 function renderCalendar(){
-  const grid=$("calendar-grid");grid.innerHTML="";
-  const todayKey=dateKey(today);
-  for(let i=1;i<=365;i++){
-    const date=new Date(2027,0,i), key=dateKey(date), el=document.createElement("div");
-    el.className="calendar-day"+(state.days[key]?.completed?" done":"")+(key===todayKey?" today":"")+(date>today?" future":"");
-    el.textContent=i;el.title=`${date.toLocaleDateString("fr-FR")} — objectif ${i} pompe${i>1?"s":""}`;
-    grid.appendChild(el);
+  const todayKey=dateKey(today), months=[];
+  for(let m=0;m<12;m++){
+    const size=new Date(2027,m+1,0).getDate();let cells="", doneCount=0;
+    // Décalage pour que chaque colonne corresponde à un jour de la semaine, lundi en premier.
+    cells+='<i></i>'.repeat((new Date(2027,m,1).getDay()+6)%7);
+    for(let day=1;day<=size;day++){
+      const date=new Date(2027,m,day), key=dateKey(date), n=dayOfYear(date), count=countOn(key), done=count>=n;
+      if(done)doneCount++;
+      const cls=["calendar-day",done?"done":count?"partial":"",key===todayKey?"today":"",date>today?"future":""].join(" ");
+      cells+=`<div class="${cls}" style="--p:${Math.min(100,count/n*100)}%" title="${date.toLocaleDateString("fr-FR")} : objectif ${plural(n,"pompe")}">${n}</div>`;
+    }
+    const month=new Date(2027,m,1).toLocaleDateString("fr-FR",{month:"long"}), name=month[0].toUpperCase()+month.slice(1);
+    months.push(`<section class="month"><h3>${name}<span>${doneCount} / ${size}</span></h3><div class="calendar-grid">${cells}</div></section>`);
   }
+  $("calendar-grid").innerHTML=months.join("");
 }
 function openGroup(group){
   if(isPodium(group)){selectPodium(group.id);openTab("podium");}else openTab("groups");
@@ -166,9 +204,11 @@ async function fetchMembers(group){
 async function loadGroupMembers(group,container){
   try{
     const rows=await fetchMembers(group);container.innerHTML="";
-    rows.forEach(r=>{
+    const target=challengeDay(today);
+    rows.sort((a,b)=>b.count-a.count).forEach(r=>{
       const row=document.createElement("div");row.className="member-row";
-      row.innerHTML=`<span>${safeText(r.name)}${r.id===state.user.uid?" (toi)":""}</span><span class="member-status ${r.completed?"":"pending"}">${r.completed?"✓ Séance validée":"En attente"}</span>`;
+      const status=!target?"Départ le 1er janvier":r.completed?`✓ ${plural(r.count,"pompe")}`:`${r.count} / ${target}`;
+      row.innerHTML=`<div><span>${safeText(r.name)}${r.id===state.user.uid?" (toi)":""}</span><span class="member-status ${r.completed?"":"pending"}">${status}</span></div><div class="member-bar"><i style="width:${target?Math.min(100,r.count/target*100):0}%"></i></div>`;
       container.appendChild(row);
     });
     if(!rows.length)container.textContent="Aucun membre à afficher. Vérifie ta connexion.";
@@ -178,14 +218,6 @@ async function loadGroupMembers(group,container){
 // ---------- Podium ----------
 const currentPodium = () => podiums().find(g=>g.id===state.podiumId)||podiums()[0]||null;
 function selectPodium(id){state.podiumId=id;try{localStorage.setItem("pushup365-podium",id);}catch{}}
-function setPodiumFix(on){
-  state.podiumFix=on;const input=$("podium-reps");
-  $("podium-reps-label").textContent=on?"Ton total exact du jour":"Pompes que tu viens de faire";
-  $("podium-submit").textContent=on?"Corriger":"Ajouter";
-  $("podium-fix").textContent=on?"Annuler la correction":"Corriger mon total du jour";
-  $("podium-quick").classList.toggle("hidden",on);
-  input.min=on?"0":"1";input.max=on?"9999":"1000";input.value="";
-}
 async function renderPodium(){
   const group=currentPodium(), all=podiums(), load=++state.podiumLoad;
   $("podium-date").textContent=today.toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long"});
@@ -196,7 +228,7 @@ async function renderPodium(){
   all.forEach(g=>{
     const b=document.createElement("button");b.type="button";b.textContent=g.name;
     b.classList.toggle("active",g.id===group.id);b.setAttribute("aria-pressed",String(g.id===group.id));
-    b.addEventListener("click",()=>{selectPodium(g.id);setPodiumFix(false);renderPodium();});tabs.appendChild(b);
+    b.addEventListener("click",()=>{selectPodium(g.id);renderPodium();});tabs.appendChild(b);
   });
   $("podium-name").textContent=group.name;$("podium-code").textContent=group.inviteCode||"—";
   // Changement de session : on n'affiche pas le classement de la précédente.
@@ -223,23 +255,6 @@ function drawPodium(rows){
   }).join("");
   list.innerHTML=rows.map(r=>`<div class="podium-row${r.id===state.user.uid?" me":""}${r.count?"":" zero"}"><span>${r.rank?medal[r.rank]||`${r.rank}.`:"–"}</span><span>${name(r)}</span><span>${r.count?plural(r.count,"pompe"):"Pas encore de pompes"}</span></div>`).join("");
 }
-async function savePodiumReps(e){
-  e.preventDefault();refreshToday();
-  const group=currentPodium(), input=$("podium-reps"), button=$("podium-submit"), fix=state.podiumFix, n=parseInt(input.value,10);
-  if(!group||!Number.isInteger(n)||n<(fix?0:1))return;
-  button.disabled=true;
-  try{
-    const key=dateKey(today), ref=doc(db,"groups",group.id,"members",state.user.uid,"days",key);
-    const total=await runTransaction(db,async tx=>{
-      const old=await tx.get(ref), count=fix?n:(old.exists()?(old.data().count||0):0)+n;
-      tx.set(ref,{date:key,day:0,count,completed:false,updatedAt:serverTimestamp()});
-      return count;
-    });
-    if(fix)setPodiumFix(false);input.value="";input.blur();renderPodium();
-    toast(fix?`Total du jour corrigé : ${plural(total,"pompe")}.`:`+${plural(n,"pompe")} ! Total du jour : ${total}.`);
-  }catch(err){toast(`Pompes non enregistrées : ${dbError(err)}`);}
-  finally{button.disabled=false;}
-}
 async function invitePodium(){
   const group=currentPodium();if(!group)return;
   const text=`Rejoins ma session Podium « ${group.name} » sur PUSH-UP 365. Onglet Podium, « Rejoindre avec un code » : ${group.inviteCode}`, url=location.origin+location.pathname;
@@ -247,7 +262,7 @@ async function invitePodium(){
   try{await navigator.clipboard.writeText(`${text}\n${url}`);toast("Invitation copiée, colle-la à tes potes.");}catch{toast(`Code à envoyer : ${group.inviteCode}`);}
 }
 function updateActivityHelp(){
-  $("activity-help").textContent=$("group-activity").value==="podium"?"Session podium : invite tes amis avec le code, chacun enregistre librement ses pompes du jour, le plus haut total gagne.":"Objectif pré-enregistré : chaque jour de 2027, le nombre de pompes du jour.";
+  $("activity-help").textContent=$("group-activity").value==="podium"?"Session podium : invite tes amis avec le code, chacun fait ses pompes devant la caméra, le plus haut total du jour gagne.":"Objectif pré-enregistré : chaque jour de 2027, le nombre de pompes du jour.";
 }
 // podium=true : ouvert depuis l'onglet Podium, l'objectif est déjà choisi.
 function openGroupModal(mode,podium=false){
@@ -278,7 +293,11 @@ async function createGroup(e){
 // Recharge les groupes puis ouvre celui qui vient d'être créé ou rejoint.
 async function afterGroupChange(groupId){
   await loadGroups();render();
-  const group=state.groups.find(g=>g.id===groupId);if(group)openGroup(group);
+  const group=state.groups.find(g=>g.id===groupId);if(!group)return;
+  // Les pompes déjà faites aujourd'hui apparaissent aussi dans un nouveau groupe Challenge.
+  const key=dateKey(today), log=state.days[key];
+  if(log&&!isPodium(group))await setDoc(doc(db,"groups",groupId,"members",state.user.uid,"days",key),{date:key,day:log.day,count:log.count,completed:log.completed,updatedAt:serverTimestamp()});
+  openGroup(group);
 }
 async function joinGroup(e){
   e.preventDefault();const code=$("invite-code").value.trim().toUpperCase();if(!code)return;
@@ -299,60 +318,182 @@ async function joinGroup(e){
   }catch(err){$("group-modal-message").textContent=err.message==="CODE_INVALID"?"Code invalide. Vérifie le code auprès de ton ami.":`Impossible de rejoindre : ${dbError(err)}`;show("group-modal-message");}
   finally{button.disabled=false;}
 }
+
+// ---------- Enregistrement automatique ----------
+// Chaque pompe comptée entre dans une file gardée sur l'appareil, puis part vers Firestore.
+// Une coupure de réseau ou une app fermée ne fait donc rien perdre.
+let flushing=null, flushTimer=0, lastFlush=0;
+const queueName = () => `pushup365-attente-${state.user?.uid}`;
+function loadQueue(){try{state.queue=JSON.parse(localStorage.getItem(queueName()))||{};}catch{state.queue={};}}
+function saveQueue(){try{localStorage.setItem(queueName(),JSON.stringify(state.queue));}catch{}}
+function queueReps(n){
+  const key=dateKey(today);state.queue[key]=(state.queue[key]||0)+n;saveQueue();
+  // Un envoi toutes les 5 secondes au plus, pour rester loin des limites gratuites de Firebase.
+  clearTimeout(flushTimer);flushTimer=setTimeout(flushReps,Math.max(800,5000-(Date.now()-lastFlush)));
+}
+function flushReps(){
+  clearTimeout(flushTimer);
+  if(!state.user)return Promise.resolve(false);
+  flushing||=(async()=>{
+    try{
+      for(const key of Object.keys(state.queue)){
+        let n;
+        while((n=state.queue[key])){
+          const log=await addReps(n,key);
+          state.queue[key]-=n;if(log)state.days[key]=log;saveQueue();
+        }
+        delete state.queue[key];saveQueue();
+      }
+      if(state.session)state.session.error=null;
+      return true;
+    }catch(e){
+      if(state.session)state.session.error=e;
+      flushTimer=setTimeout(flushReps,8000);
+      return false;
+    }finally{lastFlush=Date.now();flushing=null;updateSave();}
+  })();
+  return flushing;
+}
+// Ajoute n pompes au total du jour : Challenge 2027, groupes du challenge et sessions Podium.
+async function addReps(n,key){
+  const uid=state.user.uid, day=challengeDay(new Date(`${key}T12:00:00`));
+  const dayRef=g=>doc(db,"groups",g.id,"members",uid,"days",key), podiumRefs=podiums().map(dayRef);
+  return runTransaction(db,async tx=>{
+    const countIn=snap=>snap?.exists()?(snap.data().count||0):0;
+    const mineRef=day?doc(db,"users",uid,"days",key):null, mine=mineRef?await tx.get(mineRef):null;
+    const olds=await Promise.all(podiumRefs.map(ref=>tx.get(ref)));
+    podiumRefs.forEach((ref,i)=>tx.set(ref,{date:key,day:0,count:Math.max(0,countIn(olds[i])+n),completed:false,updatedAt:serverTimestamp()}));
+    if(!day)return null;
+    const count=Math.max(0,countIn(mine)+n), log={date:key,day,count,completed:count>=day};
+    tx.set(mineRef,{...log,updatedAt:serverTimestamp()});
+    state.groups.filter(g=>!isPodium(g)).forEach(g=>tx.set(dayRef(g),{...log,updatedAt:serverTimestamp()}));
+    return log;
+  });
+}
+
+// ---------- Séance caméra ----------
+let audio=null, wakeLock=null;
+try{state.sound=localStorage.getItem("pushup365-son")!=="0";}catch{}
+function setSound(on){
+  state.sound=on;try{localStorage.setItem("pushup365-son",on?"1":"0");}catch{}
+  $("camera-sound").setAttribute("aria-pressed",String(on));$("camera-sound").setAttribute("aria-label",on?"Couper le son":"Activer le son");
+  if(on)beep();
+}
+function beep(notes=[[880,0],[1320,0.08]]){
+  if(!state.sound||!audio)return;
+  notes.forEach(([frequency,delay])=>{
+    const osc=audio.createOscillator(), gain=audio.createGain(), at=audio.currentTime+delay;
+    osc.frequency.value=frequency;gain.gain.setValueAtTime(0.25,at);gain.gain.exponentialRampToValueAtTime(0.001,at+0.16);
+    osc.connect(gain).connect(audio.destination);osc.start(at);osc.stop(at+0.18);
+  });
+}
+async function keepScreenOn(on){
+  try{
+    if(!on){await wakeLock?.release();wakeLock=null;return;}
+    wakeLock=await navigator.wakeLock?.request("screen");
+    if(!state.counter)keepScreenOn(false);
+  }catch{}
+}
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+function confetti(){
+  if(reducedMotion())return;
+  const box=$("camera-modal");
+  for(let i=0;i<36;i++){
+    const bit=document.createElement("i");bit.className="confetti";bit.style.left=`${Math.random()*100}%`;bit.style.background=["#b7ff35","#a78bfa","#f4f7f3"][i%3];box.appendChild(bit);
+    bit.animate([{transform:"translateY(-20px) rotate(0deg)",opacity:1},{transform:`translate(${Math.random()*120-60}px,${innerHeight+40}px) rotate(${Math.random()*900}deg)`,opacity:0.8}],{duration:1600+Math.random()*1400,easing:"cubic-bezier(.2,.6,.5,1)"}).onfinish=()=>bit.remove();
+  }
+}
 // test=true : la caméra compte, mais rien n'est enregistré.
 async function startSession(test=false){
   if(!navigator.mediaDevices?.getUserMedia){toast("La caméra nécessite HTTPS et un navigateur compatible.");return;}
-  refreshToday();state.cameraTest=test;
-  const target=targetFor(today)||0, already=state.days[dateKey(today)]?.count||0;
+  if(state.counter)return;
+  refreshToday();
+  const day=challengeDay(today);
+  if(!test&&!day&&!podiums().length){toast("Crée d’abord une session Podium, ou utilise le test de la caméra.");return;}
+  // Le son doit être débloqué pendant l'appui sur le bouton, sinon iOS le refuse.
+  try{audio||=new (window.AudioContext||window.webkitAudioContext)();audio.resume();}catch{}
+  state.session={test,day,count:0,celebrated:!!day&&countOn(dateKey(today))>=day,error:null};
   $("camera-eyebrow").textContent=test?"TEST, RIEN N’EST ENREGISTRÉ":"SÉANCE EN COURS";
-  $("live-target-label").textContent=test?"MODE":(already?"RESTE À FAIRE":"OBJECTIF");$("live-target").textContent=test?"Test":Math.max(0,target-already);
-  $("live-count").textContent="0";$("finish-session").disabled=true;$("finish-session").classList.toggle("hidden",test);
-  $("camera-placeholder").classList.remove("hidden");$("camera-placeholder").querySelector("b").textContent="Préparation de la caméra";
-  $("camera-hint").textContent="Place-toi de profil, avec les épaules, les coudes et les poignets visibles.";
-  show("camera-modal");
-  const counter=new PushupCounter({onCount:n=>{$("live-count").textContent=n;$("finish-session").disabled=n===0;},onStatus:s=>{if(state.counter!==counter)return;$("camera-state").textContent=s;$("camera-hint").textContent=s;}});
-  state.counter=counter;
-  try{
-    await counter.start($("camera-video"),$("camera-overlay"));
-    $("camera-placeholder").classList.add("hidden");
-    $("camera-state").textContent="Caméra active — comptage en cours";
-  }catch(e){
+  $("finish-session").textContent=test?"Terminer le test":"Terminer";
+  $("camera-diag").classList.toggle("hidden",!test);$("camera-diag").textContent="";
+  $("camera-placeholder").classList.remove("hidden");$("camera-frame").dataset.phase="wait";$("depth-fill").style.transform="scaleY(0)";
+  $("camera-sound").setAttribute("aria-pressed",String(state.sound));
+  show("camera-modal");document.body.classList.add("no-scroll");updateLive();updateSave();
+  const video=$("camera-video"), frame=$("camera-frame");
+  const counter=new PushupCounter({
+    onCount:()=>{if(state.counter===counter)onRep();},
+    onStatus:(text,type)=>{if(state.counter!==counter)return;$("camera-state").textContent=text;frame.dataset.status=type;$("camera-loading").textContent=text;},
+    onFrame:f=>{
+      if(state.counter!==counter)return;
+      $("camera-placeholder").classList.add("hidden");
+      frame.dataset.phase=f.issue?"lost":f.phase;$("depth-fill").style.transform=`scaleY(${f.depth})`;
+      if(!state.session.day||test)setRing("live-ring",f.depth);
+      if(test)$("camera-diag").textContent=`${Math.round(f.fps)} images/s · modèle ${f.model}`;
+    }
+  });
+  state.counter=counter;keepScreenOn(true);
+  video.onresize=()=>{if(video.videoWidth)frame.style.setProperty("--ar",video.videoWidth/video.videoHeight);};
+  try{await counter.start(video,$("camera-overlay"));}
+  catch(e){
     counter.stop();
     if(state.counter!==counter)return; // fenêtre fermée pendant le chargement
-    state.counter=null;hide("camera-modal");toast(e.name==="NotAllowedError"?"Autorise l'accès à la caméra dans ton navigateur.":e.message||"Impossible de démarrer la caméra.");
+    closeCamera();
+    toast(e.name==="NotAllowedError"?"Caméra refusée. Autorise-la dans les réglages du navigateur, puis réessaie.":e.message||"Impossible de démarrer la caméra.");
   }
 }
-function closeCamera(showMessage=true){
-  state.counter?.stop();state.counter=null;hide("camera-modal");refreshToday();
-  if(showMessage)toast("Séance arrêtée. Rien n'a été enregistré.");
+function onRep(){
+  const s=state.session;s.count++;if(!s.test)queueReps(1);
+  beep();navigator.vibrate?.(40);
+  const burst=$("rep-burst");burst.classList.remove("go");void burst.offsetWidth;burst.classList.add("go");
+  updateLive();updateSave();
+  if(!s.test&&s.day&&!s.celebrated&&countOn(dateKey(today))>=s.day){s.celebrated=true;confetti();beep([[660,0.1],[880,0.22],[1100,0.34],[1320,0.46]]);}
 }
+function undoRep(){
+  const s=state.session;if(!s?.count)return;
+  state.counter?.undo();s.count--;if(!s.test)queueReps(-1);
+  updateLive();updateSave();
+}
+function updateLive(){
+  const s=state.session;if(!s)return;
+  const total=countOn(dateKey(today));
+  $("live-count").textContent=s.count;$("undo-rep").disabled=!s.count;
+  $("live-info").classList.toggle("hidden",s.test||!s.day);
+  if(s.day&&!s.test){$("live-total").textContent=total;$("live-target").textContent=s.day;setRing("live-ring",total/s.day);}
+}
+function updateSave(){
+  const s=state.session;if(!s)return;
+  const waiting=Object.values(state.queue).reduce((a,b)=>a+Math.max(0,b),0), el=$("camera-save");
+  el.dataset.state=s.error?"error":"";
+  el.textContent=s.test?"Mode test : rien n’est ajouté à ton total."
+    :s.error?`${s.error.code==="permission-denied"?"Envoi refusé par Firebase, règles à republier.":"Pas de connexion."} ${plural(waiting,"pompe")} gardée${waiting>1?"s":""} sur ce téléphone.`
+    :!s.count?`Chaque pompe comptée s’ajoute toute seule ${s.day?"à ton total du jour":"au Podium"}.`
+    :waiting?"Ajout en cours…":"Tout est ajouté ✓";
+}
+// Retour dans l'app : iOS a pu couper la caméra.
+function resumeCamera(){
+  if(state.counter.running&&!state.counter.cameraAlive){finishSession();toast("La caméra a été coupée. Tes pompes sont gardées, relance une séance.");}
+  else{$("camera-video").play().catch(()=>{});keepScreenOn(true);}
+}
+function closeCamera(){
+  state.counter?.stop();state.counter=null;state.session=null;keepScreenOn(false);
+  hide("camera-modal");document.body.classList.remove("no-scroll");refreshToday();
+}
+// Bouton Terminer ou croix : les pompes sont déjà en file, il ne reste qu'à finir l'envoi.
 async function finishSession(){
-  const count=state.counter?.count||0, target=targetFor(today);
-  if(!count||!state.user||state.cameraTest)return;
-  $("finish-session").disabled=true;
-  try{
-    const key=dateKey(today), uid=state.user.uid;
-    const total=await runTransaction(db,async tx=>{
-      const userDay=doc(db,"users",uid,"days",key), old=await tx.get(userDay);
-      if(old.exists()&&old.data().completed)throw new Error("ALREADY_DONE");
-      const totalForDay=(old.exists()?(old.data().count||0):0)+count;
-      const payload={date:key,day:target,count:totalForDay,completed:totalForDay>=target,updatedAt:serverTimestamp()};
-      tx.set(userDay,payload);
-      // Copie du statut et du compte dans chaque groupe de l'utilisateur.
-      for(const group of state.groups){
-        if(isPodium(group))continue;
-        tx.set(doc(db,"groups",group.id,"members",uid,"days",key),payload);
-      }
-      return totalForDay;
-    });
-    state.counter.stop();state.counter=null;hide("camera-modal");await loadDays();render();refreshToday();
-    toast(total>=target?"Séance enregistrée, objectif atteint !":`Séance enregistrée : ${total}/${target}. Tu peux compléter plus tard.`);
-  }catch(e){$("finish-session").disabled=false;toast(e.message==="ALREADY_DONE"?"Une séance est déjà enregistrée aujourd'hui.":`Erreur d'enregistrement : ${dbError(e)}`);}
+  const s=state.session;if(!s)return;
+  const key=dateKey(today);
+  closeCamera();renderHome();
+  if(s.test){if(s.count)toast(`Test terminé : ${plural(s.count,"pompe")} détectée${s.count>1?"s":""}.`);return;}
+  if(!s.count){flushReps();return;}
+  const ok=await flushReps();render();
+  const total=countOn(key), goal=s.day&&total>=s.day;
+  toast(!ok?`Pas de connexion : ${plural(s.count,"pompe")} gardée${s.count>1?"s":""}, l’envoi reprendra tout seul.`
+    :`+${plural(s.count,"pompe")}${!s.day?" sur le Podium !":goal?" ! Objectif du jour atteint.":` ! Total du jour : ${total} / ${s.day}.`}`);
 }
 if(configured){
   onAuthStateChanged(auth,async user=>{
     if(user){try{await onLogin(user);}catch(e){toast(`Erreur de chargement : ${dbError(e)}`);}}
-    else{state.user=null;state.groups=[];state.days={};state.podiumId=null;hide("app-screen");hide("profile-btn");hide("bottom-nav");document.body.classList.remove("has-nav");show("welcome-screen");}
+    else{if(state.counter)closeCamera();state.user=null;state.groups=[];state.days={};state.queue={};state.podiumId=null;hide("app-screen");hide("profile-btn");hide("bottom-nav");document.body.classList.remove("has-nav");show("welcome-screen");}
   });
 }else{
   $("firebase-warning").textContent="Avant de te connecter, configure Firebase dans firebase.js en suivant le guide README.md.";
