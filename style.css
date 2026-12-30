@@ -185,3 +185,17 @@ body.has-nav .toast{bottom:calc(98px + env(safe-area-inset-bottom))}
 .sync-banner{position:sticky;top:10px;z-index:9;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;padding:12px 14px;border:1px solid #ffbf47;border-radius:16px;background:#2a2110;color:#ffd58b;font-size:14px;line-height:1.4;font-weight:650}
 .sync-banner .btn{flex:none;font-size:13px;padding:10px 12px}
 .toast{max-width:min(92vw,420px)}
+
+/* Pas de zoom par pincement ni double appui : il déréglait l'écran caméra. Le défilement reste normal,
+   et le texte s'agrandit toujours avec les réglages du navigateur ou du téléphone. */
+html,body,.camera-modal,.modal{touch-action:pan-x pan-y}
+button,a,input,select{touch-action:manipulation}
+.camera-modal{overscroll-behavior:contain;-webkit-user-select:none;user-select:none}
+
+/* Pompe refusée : genoux au sol */
+.camera-frame[data-status=refused]{border-color:#ff8a5c;box-shadow:0 0 44px #ff8a5c70}
+.camera-frame[data-status=refused] .camera-state{border-color:#ff8a5c;background:#3a1709f2;color:#ffd9c9;font-size:18px;padding:14px 12px}
+
+/* Barre de défilement masquée partout : on défile toujours au doigt, à la molette ou au clavier */
+*{scrollbar-width:none;-ms-overflow-style:none}
+*::-webkit-scrollbar{display:none;width:0;height:0}

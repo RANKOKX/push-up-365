@@ -3,10 +3,10 @@ import {
   doc, getDoc, setDoc, updateDoc, collection, addDoc, getDocs, query, where,
   serverTimestamp, runTransaction, limit
 } from "./firebase.js";
-import { PushupCounter, COUNTER_VERSION } from "./counter.js?v=7";
+import { PushupCounter, COUNTER_VERSION } from "./counter.js?v=9";
 
 // Version affichée à côté du logo : elle prouve que le téléphone n'est pas resté sur l'ancien cache.
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 
 const $ = id => document.getElementById(id);
 const state = { user:null, profile:null, groups:[], days:{}, groupIds:[], groupsAt:0, stale:false, counter:null, deferredInstall:null, tab:"home", session:null, queue:{}, saveError:null, refused:[], sound:true, podiumId:null, podiumLoad:0 };
@@ -67,6 +67,15 @@ $("finish-session").addEventListener("click",()=>finishSession());
 $("undo-rep").addEventListener("click",undoRep);
 $("share-diag").addEventListener("click",shareDiagnostic);
 $("sync-retry").addEventListener("click",()=>catchUp(true));
+// Le zoom du navigateur (pincement, double appui) déréglait l'écran caméra. style.css le bloque avec touch-action ;
+// ceci sert aux iPhone qui n'en tiennent pas compte. Sur ordinateur, le zoom reste possible.
+if(navigator.maxTouchPoints>0)for(const type of ["gesturestart","gesturechange"])document.addEventListener(type,e=>e.preventDefault(),{passive:false});
+// Double appui : même sécurité. Les boutons et les champs gardent leurs appuis rapides.
+let lastTap=0;
+document.addEventListener("touchend",e=>{
+  const quick=e.timeStamp-lastTap<350;lastTap=e.timeStamp;
+  if(quick&&e.cancelable&&!e.target.closest?.("button,a,input,select,label"))e.preventDefault();
+},{passive:false});
 document.querySelectorAll("[data-version]").forEach(el=>{el.textContent=`v${APP_VERSION}`;});
 $("camera-sound").addEventListener("click",()=>setSound(!state.sound));
 
@@ -562,7 +571,7 @@ async function startSession(test=false){
   const video=$("camera-video"), frame=$("camera-frame");
   const counter=new PushupCounter({
     onCount:()=>{if(state.counter===counter)onRep();},
-    onStatus:(text,type)=>{if(state.counter!==counter)return;$("camera-state").textContent=text;frame.dataset.status=type;$("camera-loading").textContent=text;},
+    onStatus:(text,type)=>{if(state.counter!==counter)return;$("camera-state").textContent=text;frame.dataset.status=type;$("camera-loading").textContent=text;if(type==="refused")beep([[300,0],[220,0.16]]);},
     onFrame:f=>{
       if(state.counter!==counter)return;
       $("camera-placeholder").classList.add("hidden");
@@ -589,6 +598,8 @@ function showDiagnostic(f){
   $("camera-diag").textContent=[
     `Phase ${PHASES[f.phase]} · profondeur ${Math.max(0,f.percent)} %`,
     `h ${n(f.h)} · pic ${n(f.peak)} · debout ${Math.round(f.standing*100)} %`,
+    f.phase==="search"?"Genoux : en attente de la position haute":f.knees===null?"Genoux : pas assez visibles, pompes comptées normalement"
+      :`Genoux ${f.kneesDown?"au sol":"décollés"} · certitude au sol ${Math.round(f.knees*100)} % · refusées ${f.kneeCount}`,
     `${Math.round(f.fps)} i/s · ${Math.round(f.ms)} ms · ${f.model} · app v${APP_VERSION}, compteur v${COUNTER_VERSION}`,
     f.person?`Dernier refus : ${f.reject||"aucun"}`:"Corps non détecté"
   ].join("\n");

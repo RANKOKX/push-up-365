@@ -1,7 +1,7 @@
-const CACHE="pushup365-shell-v8";
+const CACHE="pushup365-shell-v9-2";
 // Détection caméra (environ 20 Mo) : gardée à part, elle n'est pas retéléchargée à chaque mise à jour.
 const VISION="pushup365-vision-v1";
-const SHELL=["./","./index.html","./style.css?v=8","./app.js?v=8","./counter.js?v=7","./firebase.js","./manifest.webmanifest","./assets/icon.svg"];
+const SHELL=["./","./index.html","./style.css?v=9","./app.js?v=9","./counter.js?v=9","./firebase.js","./manifest.webmanifest","./assets/icon.svg"];
 const isVision=url=>url.pathname.endsWith(".task")||(url.hostname==="cdn.jsdelivr.net"&&url.pathname.startsWith("/npm/@mediapipe/"));
 self.addEventListener("install",event=>event.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL.map(u=>new Request(u,{cache:"reload"})))).then(()=>self.skipWaiting())));
 self.addEventListener("activate",event=>event.waitUntil((async()=>{
@@ -9,7 +9,7 @@ self.addEventListener("activate",event=>event.waitUntil((async()=>{
   await Promise.all(old.map(k=>caches.delete(k)));
   await self.clients.claim();
   // Les versions 1 à 5 servaient toujours l'ancien cache d'abord : on recharge la page une fois.
-  for(const client of await self.clients.matchAll({type:"window"}))client.postMessage({version:8});
+  for(const client of await self.clients.matchAll({type:"window"}))client.postMessage({version:9});
   if(old.some(k=>/-v[1-5]$/.test(k)))for(const client of await self.clients.matchAll({type:"window"}))client.navigate(client.url).catch(()=>{});
 })()));
 const keep=(name,request,response)=>caches.open(name).then(c=>c.put(request,response)).catch(()=>{});

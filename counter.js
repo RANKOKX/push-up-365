@@ -6,7 +6,7 @@
 
 // Version affichée à l'écran. À changer en même temps que APP_VERSION (app.js),
 // les « ?v= » de index.html et app.js, et le cache de sw.js.
-export const COUNTER_VERSION = 7;
+export const COUNTER_VERSION = 9;
 
 const MEDIAPIPE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
 const GOOGLE = "https://storage.googleapis.com/mediapipe-models/pose_landmarker";
@@ -75,7 +75,20 @@ const HAND_CUT = 0.25;    // part des positions de main ignorée de chaque côt�
 const FEET = 0.45;        // en pompe, rien n'est plus bas que les mains ; debout, les pieds le sont
 const HOLD_MS = 2500;     // corps perdu : la pompe en cours est gardée pendant ce temps
 const TOP_WINDOW_MS = 5000;
-const SHOULDERS = [11, 12], ELBOWS = [13, 14], WRISTS = [15, 16], HIPS = [23, 24], ANKLES = [27, 28];
+
+// ---------- Genoux au sol ----------
+// Bras tendus, on regarde les jambes. Sur les pieds : genoux en l'air, chevilles plus bas que les genoux,
+// jambe droite. À genoux : genoux au niveau des mains, chevilles à la même hauteur ou au-dessus, jambe pliée.
+// Mesures en longueurs de bras ; poids réglés sur 16 personnes en 3D et sur de vraies vidéos de pompes.
+const KNEE = [-15.9, -5.3, 21.3, 12.7, 6.56]; // hauteur du bassin, hauteur du genou, cheville au-dessus du genou, jambe pliée, constante
+const KNEE_MIN = 0.8;    // certitude exigée pour refuser une pompe : dans le doute, elle compte
+const KNEE_STAY = 0.6;    // après un refus, tant que les genoux ne sont pas clairement décollés
+const KNEE_TOP = 0.86;    // jambes lues seulement en haut de la pompe : en bas, le buste les cache
+const KNEE_SEEN = 0.1;    // genoux moins visibles que ça : on ne juge pas
+const KNEES_DOWN = "genoux au sol";
+const KNEE_MS = 3000;     // durée regardée avant chaque pompe
+const SHOULDERS = [11, 12], ELBOWS = [13, 14], WRISTS = [15, 16], HIPS = [23, 24], KNEES = [25, 26], ANKLES = [27, 28];
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const quantile = (values, q) => {
   const v = [...values].sort((x, y) => x - y);
@@ -83,12 +96,12 @@ const quantile = (values, q) => {
 };
 
 export class RepDetector {
-  constructor() { this.count = 0; this.reject = ""; this.reset(); }
+  constructor() { this.count = 0; this.kneeCount = 0; this.reject = ""; this.reset(); }
 
   reset() {
     this.phase = "search"; // search → up → down → up (+1)
     this.height = null; this.arm = 0; this.lastT = 0; this.lostSince = 0; this.standing = 0;
-    this.weights = null; this.raw = []; this.arms = []; this.track = [];
+    this.weights = null; this.raw = []; this.arms = []; this.track = []; this.legs = []; this.repT = 0; this.onKnees = false;
     this.startSearch();
   }
 
@@ -138,6 +151,7 @@ export class RepDetector {
     this.standing += ((upright && feet > FEET ? 1 : 0) - this.standing) * (1 - Math.exp(-dt / 400));
     if (this.standing > 0.7) { this.startSearch(); return this.state(false, "standing"); }
 
+    this.readLegs(H, KNEES.map(at), A, wristY, ratio, t);
     const rep = this.step(t);
     return this.state(rep, null);
   }
@@ -172,7 +186,9 @@ export class RepDetector {
     if (y <= this.low) { this.low = this.crest = y; this.lowT = this.crestT = t; }
     if (y > this.crest) { this.crest = y; this.crestT = t; }
     if (y >= this.low + (this.top - this.low) * RETURN) {
-      const why = t - this.topT < MIN_REP_MS ? "trop rapide" : this.standing > 0.3 ? "debout" : this.handsPlanted() ? "" : "mains pas posées au sol";
+      let why = t - this.topT < MIN_REP_MS ? "trop rapide" : this.standing > 0.3 ? "debout" : this.handsPlanted() ? "" : "mains pas posées au sol";
+      if (!why) { this.onKnees = this.kneesDown(t); if (this.onKnees) { why = KNEES_DOWN; this.kneeCount++; } }
+      this.repT = t;
       this.startUp(t);
       if (why) { this.reject = why; return false; }
       this.reject = ""; this.count++;
@@ -186,6 +202,30 @@ export class RepDetector {
       this.reject = "remontée incomplète"; this.startUp(t);
     }
     return false;
+  }
+
+  // Une note par image, bras tendus : positive si les genoux semblent au sol.
+  readLegs(H, K, A, wristY, ratio, t) {
+    while (this.legs.length && t - this.legs[0].t > KNEE_MS) this.legs.shift();
+    if (this.phase !== "up" || this.height < this.top * KNEE_TOP) return;
+    if (Math.max(K[0].v, K[1].v) < KNEE_SEEN) return;
+    const w = K.map(k => k.v ** 2 + 1e-4), mean = P => ({ x: (P[0].x * w[0] + P[1].x * w[1]) / (w[0] + w[1]), y: (P[0].y * w[0] + P[1].y * w[1]) / (w[0] + w[1]) });
+    const h = mean(H), k = mean(K), a = mean(A), up = p => clamp((wristY - p.y) / this.arm, -0.3, 1);
+    if (k.x < 0 || k.x > ratio || k.y > 1.02) return;
+    // De profil ou de trois quarts : de combien le genou passe sous la ligne hanche → cheville.
+    const dx = a.x - h.x, dy = a.y - h.y, L2 = dx * dx + dy * dy + 1e-6;
+    const long = Math.min(1, Math.sqrt(L2) / this.arm / 0.3);
+    const f = [up(h), up(k), clamp((k.y - a.y) / this.arm, -0.3, 1), clamp((dx * (k.y - h.y) - dy * (k.x - h.x)) * dx / L2 / Math.sqrt(L2) * long, -0.3, 0.6)];
+    this.legs.push({ t, f, z: KNEE.reduce((z, w, i) => z + w * (i < 4 ? f[i] : 1), 0) });
+  }
+
+  kneesDown(t) { return this.kneeling(t) >= (this.onKnees ? KNEE_STAY : KNEE_MIN); }
+
+  // Certitude d'être à genoux, de 0 à 1. null : jambes pas assez visibles pour juger.
+  kneeling(t) {
+    const all = this.legs.filter(l => t - l.t <= KNEE_MS), last = all.filter(l => l.t >= this.repT);
+    const seen = last.length >= 3 ? last : all; // les pieds ont pu bouger depuis la pompe d'avant
+    return seen.length < 2 ? null : 1 / (1 + Math.exp(-quantile(seen.map(l => l.z), 0.5)));
   }
 
   // Dans une pompe, les épaules bougent et les mains restent au sol. En se relevant ou en
@@ -206,9 +246,10 @@ export class RepDetector {
   }
 
   state(rep, issue) {
+    const knees = this.phase === "search" ? null : this.kneeling(this.lastT);
     // depth : 0 bras tendus, 1 assez bas pour que la pompe compte.
     const depth = this.top && this.height !== null && this.phase !== "search" ? (1 - this.height / this.top) / (1 - DOWN) : 0;
-    return { rep, issue, phase: this.phase, depth: Math.max(0, Math.min(1, depth)), percent: Math.round(depth * 100), h: this.h, peak: this.peak, standing: this.standing, reject: this.reject };
+    return { rep, issue, phase: this.phase, depth: Math.max(0, Math.min(1, depth)), percent: Math.round(depth * 100), h: this.h, peak: this.peak, standing: this.standing, reject: this.reject, knees, kneesDown: this.phase !== "search" && this.kneesDown(this.lastT), kneeCount: this.kneeCount };
   }
 }
 
@@ -219,10 +260,12 @@ const MESSAGES = {
   standing: "Mets-toi en position de pompe, mains au sol.",
   search: "Tends les bras pour commencer.",
   up: "Prêt. Descends.",
+  knees: "Genoux au sol : décolle-les, jambes tendues.",
+  refusedKnees: "Genoux au sol : pompe non comptée",
   lower: "Descends encore.",
   down: "Assez bas, remonte."
 };
-const LINKS = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24]];
+const LINKS = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]];
 
 export class PushupCounter {
   // onCount(total) à chaque pompe, onStatus(texte, type), onFrame(état du détecteur + fps, ms, model)
@@ -233,7 +276,7 @@ export class PushupCounter {
     this.running = false; this.stopped = false;
     this.lastRun = 0; this.lastVideoTime = -1; this.raf = 0;
     this.times = []; this.fps = 0; this.errors = 0; this.status = ""; this.statusAt = 0;
-    this.log = []; this.reject = "";
+    this.log = []; this.reject = ""; this.kneeCount = 0;
   }
 
   // Si l'utilisateur ferme la fenêtre pendant le chargement, tout est libéré.
@@ -310,9 +353,13 @@ export class PushupCounter {
     this.onFrame({ ...s, fps: this.fps, ms: this.ms, model: `${this.engine.model} ${this.engine.delegate}`, person: !!pose });
     const refused = s.reject && s.reject !== this.reject;
     this.reject = s.reject;
+    const onKnees = s.kneeCount > this.kneeCount;
+    this.kneeCount = s.kneeCount;
     if (s.rep) this.setStatus("Pompe comptée !", "good", true);
+    else if (onKnees) { this.setStatus(MESSAGES.refusedKnees, "refused", true); this.statusAt += 1500; }
     else if (refused) { this.setStatus(`Pas comptée : ${s.reject}.`, "warn", true); this.statusAt += 900; }
     else if (s.issue) this.setStatus(MESSAGES[s.issue], "warn");
+    else if (s.phase === "up" && s.kneesDown) this.setStatus(MESSAGES.knees, "warn");
     else if (s.phase === "up" && s.depth > 0.4) this.setStatus(MESSAGES.lower, "go");
     else this.setStatus(MESSAGES[s.phase], s.phase === "down" ? "good" : "go");
   }
@@ -322,12 +369,12 @@ export class PushupCounter {
     const last = this.log.at(-1);
     if (last && !s.rep && now - last.t < 60) return;
     const points = pose ? [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28].map(i => [i, +pose[i].x.toFixed(3), +pose[i].y.toFixed(3), +(pose[i].visibility ?? 1).toFixed(2)]) : null;
-    this.log.push({ t: Math.round(now), rep: s.rep, phase: s.phase, issue: s.issue, h: s.h === null ? null : +s.h.toFixed(3), peak: +s.peak.toFixed(3), standing: +s.standing.toFixed(2), reject: s.reject, ms: Math.round(this.ms), size: [w, h], points });
+    this.log.push({ t: Math.round(now), rep: s.rep, phase: s.phase, issue: s.issue, h: s.h === null ? null : +s.h.toFixed(3), peak: +s.peak.toFixed(3), standing: +s.standing.toFixed(2), reject: s.reject, knees: s.knees === null ? null : +s.knees.toFixed(2), ms: Math.round(this.ms), size: [w, h], points });
     while (now - this.log[0].t > LOG_MS) this.log.shift();
   }
 
   report() {
-    return JSON.stringify({ counter: COUNTER_VERSION, count: this.count, fps: +this.fps.toFixed(1), model: this.engine ? `${this.engine.model} ${this.engine.delegate}` : null, video: [this.video?.videoWidth, this.video?.videoHeight], device: navigator.userAgent, frames: this.log });
+    return JSON.stringify({ counter: COUNTER_VERSION, count: this.count, kneesRefused: this.kneeCount, fps: +this.fps.toFixed(1), model: this.engine ? `${this.engine.model} ${this.engine.delegate}` : null, video: [this.video?.videoWidth, this.video?.videoHeight], device: navigator.userAgent, frames: this.log });
   }
 
   // Message stable : il reste au moins une demi-seconde à l'écran.
@@ -370,6 +417,7 @@ export class PushupCounter {
     ctx.lineCap = "round"; ctx.lineWidth = Math.max(4, w / 90); ctx.strokeStyle = color;
     for (const [a, b] of LINKS) {
       if (!seen(a) || !seen(b)) continue;
+      ctx.strokeStyle = s.kneesDown && b > 24 ? "#ffbf47" : color; // jambes en orange quand les genoux sont au sol
       ctx.beginPath(); ctx.moveTo(pose[a].x * w, pose[a].y * h); ctx.lineTo(pose[b].x * w, pose[b].y * h); ctx.stroke();
     }
     ctx.fillStyle = "#f4f7f3";
