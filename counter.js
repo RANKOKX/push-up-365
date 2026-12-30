@@ -4,6 +4,10 @@
 // Ne jamais importer MediaPipe en haut de ce fichier : un CDN lent bloquerait
 // toute l'app (bouton Google, état de connexion). Il est chargé à l'ouverture de la caméra.
 
+// Version affichée à l'écran. À changer en même temps que APP_VERSION (app.js),
+// les « ?v= » de index.html et app.js, et le cache de sw.js.
+export const COUNTER_VERSION = 7;
+
 const MEDIAPIPE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
 const GOOGLE = "https://storage.googleapis.com/mediapipe-models/pose_landmarker";
 const MODELS = {
@@ -13,7 +17,8 @@ const MODELS = {
   lite: `${GOOGLE}/pose_landmarker_lite/float16/1/pose_landmarker_lite.task` // plus léger, pour les appareils lents
 };
 const INPUT_SIZE = 640;   // plus grand côté de l'image analysée
-const SLOW_MS = 110;      // au-delà, on passe au modèle léger
+const SLOW_MS = 220;      // au-delà (moins de 5 images/s), modèle léger : il se trompe bien plus au ras du sol
+const LOG_MS = 90000;     // durée gardée pour le fichier de diagnostic
 
 // ---------- Moteur de détection, gardé en mémoire entre deux séances ----------
 let engine = null, enginePromise = null;
@@ -27,9 +32,10 @@ async function createEngine(model, delegate) {
     canvas: document.createElement("canvas"),
     runningMode: "VIDEO",
     numPoses: 1,
-    minPoseDetectionConfidence: 0.4,
-    minPosePresenceConfidence: 0.4,
-    minTrackingConfidence: 0.4
+    // Bas exprès : tête baissée, le modèle est peu sûr de lui et perdait le corps. Le compteur filtre ensuite.
+    minPoseDetectionConfidence: 0.25,
+    minPosePresenceConfidence: 0.25,
+    minTrackingConfidence: 0.25
   });
   return { landmarker, model, delegate };
 }
@@ -55,104 +61,161 @@ function loadEngine() {
 }
 
 // ---------- Comptage haut → bas → haut ----------
-// Signal suivi : hauteur des épaules au-dessus des mains, à l'image. Il reste net de face,
-// de profil et de trois quarts, contrairement à l'angle du coude seul.
-const DOWN = 0.68;        // en bas : la hauteur passe sous 68 % de la position haute
-const RETURN = 0.75;      // remontée : 75 % du chemin refait
+// Signal suivi : hauteur des épaules au-dessus des mains, à l'image, toujours comparée à
+// la position haute qui précède la descente. Aucune longueur de bras n'entre dans ce calcul :
+// de trois quarts, le bras paraît plus long en bas qu'en haut et faussait la remontée.
+const DOWN = 0.78;        // en bas : la hauteur passe sous 78 %. Coude à 90° : 70 à 76 %. À 110° : 81 à 86 %
+const RETURN = 0.68;      // remontée : 68 % du chemin refait
+const ARMS_UP = 0.6;      // départ : bras tendus, donc pas en gainage sur les avant-bras
+const SMOOTH_MS = 55;     // lissage du signal
 const MIN_DOWN_MS = 90;   // évite les fausses descentes d'une seule image
 const MIN_REP_MS = 450;   // une pompe plus rapide n'est pas crédible
-const PLANTED = 1.2;      // mouvement maximal de la main la plus stable, par rapport aux épaules
-const SHOULDERS = [11, 12], ELBOWS = [13, 14], WRISTS = [15, 16], HIPS = [23, 24];
+const PLANTED = 1.5;      // mouvement maximal de la main la plus stable, par rapport aux épaules
+const HAND_CUT = 0.25;    // part des positions de main ignorée de chaque côté
+const FEET = 0.45;        // en pompe, rien n'est plus bas que les mains ; debout, les pieds le sont
+const HOLD_MS = 2500;     // corps perdu : la pompe en cours est gardée pendant ce temps
+const TOP_WINDOW_MS = 5000;
+const SHOULDERS = [11, 12], ELBOWS = [13, 14], WRISTS = [15, 16], HIPS = [23, 24], ANKLES = [27, 28];
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const quantile = (values, q) => {
+  const v = [...values].sort((x, y) => x - y);
+  return v[Math.min(v.length - 1, Math.max(0, Math.round((v.length - 1) * q)))];
+};
 
 export class RepDetector {
-  constructor() { this.count = 0; this.reset(); }
+  constructor() { this.count = 0; this.reject = ""; this.reset(); }
 
   reset() {
     this.phase = "search"; // search → up → down → up (+1)
-    this.h = null; this.peak = 0; this.low = 0; this.arm = 0; this.lastT = 0;
-    this.upSince = 0; this.downSince = 0; this.peakT = 0; this.lostSince = 0; this.track = [];
+    this.height = null; this.arm = 0; this.lastT = 0; this.lostSince = 0; this.standing = 0;
+    this.weights = null; this.raw = []; this.arms = []; this.track = [];
+    this.startSearch();
   }
+
+  startSearch() { this.phase = "search"; this.upSince = 0; this.tops = []; this.top = 0; }
+
+  startUp(t) {
+    this.phase = "up"; this.tops = [{ t, y: this.height }]; this.top = this.height;
+    this.topT = t; this.downSince = 0; this.dip = 1;
+  }
+
+  // Hauteur et position haute, en longueurs de bras (pour le diagnostic).
+  get h() { return this.arm && this.height !== null ? this.height / this.arm : null; }
+  get peak() { return this.arm ? this.top / this.arm : 0; }
 
   // pose : 33 points MediaPipe (0 à 1), ratio : largeur / hauteur de l'image, t : ms.
   update(pose, ratio, t) {
     const at = i => ({ x: pose[i].x * ratio, y: pose[i].y, v: pose[i].visibility ?? 1 });
-    const S = SHOULDERS.map(at), E = ELBOWS.map(at), W = WRISTS.map(at), H = HIPS.map(at);
+    const S = SHOULDERS.map(at), E = ELBOWS.map(at), W = WRISTS.map(at), H = HIPS.map(at), A = ANKLES.map(at);
+    const vis = [0, 1].map(i => Math.min(S[i].v, W[i].v)), best = Math.max(...vis);
+    if (best < 0.1) return this.lost(t, "arms");
+    if (this.lastT && t - this.lastT > HOLD_MS) this.reset();
     const dt = this.lastT ? t - this.lastT : 33;
-    if (dt > 1200) this.reset();
-    this.lastT = t;
+    this.lastT = t; this.lostSince = 0;
 
-    // Le bras le plus visible pèse le plus ; l'autre est souvent caché de profil.
-    const vis = [0, 1].map(i => Math.min(S[i].v, E[i].v, W[i].v)), best = Math.max(...vis);
-    if (Math.max(S[0].v, S[1].v) < 0.5 || best < 0.12) return this.lost(t, "arms");
-    const k = vis.map(v => (v > best * 0.5 ? v * v : 0)), mix = f => (k[0] * f(0) + k[1] * f(1)) / (k[0] + k[1]);
+    // Le bras le plus visible pèse le plus. Le partage évolue lentement : pas de saut du signal.
+    const share = vis[0] ** 2 / (vis[0] ** 2 + vis[1] ** 2);
+    this.weights = this.weights === null ? share : this.weights + (share - this.weights) * (1 - Math.exp(-dt / 1000));
+    const mix = f => this.weights * f(0) + (1 - this.weights) * f(1);
     const shoulderY = mix(i => S[i].y), wristY = mix(i => W[i].y);
-    const arm = mix(i => dist(S[i], E[i]) + dist(E[i], W[i]));
 
-    // Debout ou assis : le buste est vertical, les hanches sont nettement sous les épaules.
-    const side = H[0].v >= H[1].v ? 0 : 1, torso = dist(H[side], S[side]);
-    if (H[side].v > 0.6 && torso > arm * 0.6 && H[side].y - S[side].y > torso * 0.8) return this.lost(t, "standing");
-    this.lostSince = 0;
+    this.arms.push(mix(i => dist(S[i], E[i]) + dist(E[i], W[i])));
+    if (this.arms.length > 60) this.arms.shift();
+    this.arm = quantile(this.arms, 0.5);
 
-    // Longueur de bras vue par la caméra : elle sert d'échelle, quelle que soit la distance.
-    this.arm = this.arm ? Math.max(arm, this.arm + (arm - this.arm) * Math.min(1, dt / 3000)) : arm;
-    const raw = (wristY - shoulderY) / this.arm;
-    this.h = this.h === null ? raw : this.h + (raw - this.h) * (1 - Math.exp(-dt / 55));
+    // Médiane de trois images contre les points aberrants, puis lissage court.
+    this.raw.push(wristY - shoulderY);
+    if (this.raw.length > 3) this.raw.shift();
+    const y = dt < 90 ? quantile(this.raw, 0.5) : this.raw.at(-1);
+    this.height = this.height === null ? y : this.height + (y - this.height) * (1 - Math.exp(-dt / SMOOTH_MS));
     this.track.push({ t, sy: shoulderY, w: W });
-    while (this.track.length > 2 && t - this.track[0].t > 8000) this.track.shift();
+    while (this.track.length > 2 && t - this.track[0].t > 12000) this.track.shift();
 
+    // Debout, accroupi ou assis : il faut que ça dure, une image isolée ne suffit pas.
+    const feet = ((A[0].y + A[1].y) / 2 - wristY) / this.arm;
+    const side = H[0].v >= H[1].v ? 0 : 1, torso = dist(H[side], S[side]);
+    const upright = torso > this.arm * 0.6 && H[side].y - S[side].y > torso * 0.8;
+    this.standing += ((upright && feet > FEET ? 1 : 0) - this.standing) * (1 - Math.exp(-dt / 400));
+    if (this.standing > 0.7) { this.startSearch(); return this.state(false, "standing"); }
+
+    const rep = this.step(t);
+    return this.state(rep, null);
+  }
+
+  step(t) {
+    const y = this.height;
     if (this.phase === "search") {
-      if (this.h > 0.55) {
-        this.upSince ||= t;
-        if (t - this.upSince > 200) { this.phase = "up"; this.peak = this.h; this.peakT = t; }
-      } else this.upSince = 0;
-    } else if (this.phase === "up") {
-      if (this.h >= this.peak) { this.peak = this.h; this.peakT = t; }
-      if (this.h < this.peak * DOWN) {
-        this.downSince ||= t;
-        if (t - this.downSince >= MIN_DOWN_MS) { this.phase = "down"; this.low = this.h; }
-      } else this.downSince = 0;
-    } else {
-      this.low = Math.min(this.low, this.h);
-      if (this.h > this.low + (this.peak - this.low) * RETURN) {
-        const valid = t - this.peakT >= MIN_REP_MS && this.handsPlanted();
-        this.phase = "up"; this.downSince = 0; this.peak = this.h; this.peakT = t;
-        if (valid) { this.count++; return this.state(true); }
-      }
+      if (y > this.arm * ARMS_UP && this.standing < 0.3) { this.upSince ||= t; if (t - this.upSince > 200) this.startUp(t); }
+      else this.upSince = 0;
+      return false;
     }
-    return this.state(false);
+    if (this.phase === "up") {
+      const r = y / this.top;
+      if (r >= DOWN) {
+        this.downSince = 0;
+        // Position haute : valeur haute habituelle des dernières secondes, pas un pic isolé.
+        this.tops.push({ t, y });
+        while (this.tops.length > 1 && t - this.tops[0].t > TOP_WINDOW_MS) this.tops.shift();
+        this.top = quantile(this.tops.map(p => p.y), 0.85);
+        if (y >= this.top * 0.93) {
+          if (this.dip < 0.88) this.reject = `pas assez bas (${Math.round((1 - this.dip) / (1 - DOWN) * 100)} %)`;
+          this.topT = t; this.dip = 1;
+        } else this.dip = Math.min(this.dip, r);
+        if (y < this.arm * ARMS_UP * 0.6) this.startSearch();
+      } else {
+        this.downSince ||= t;
+        if (t - this.downSince >= MIN_DOWN_MS) { this.phase = "down"; this.low = this.crest = y; this.lowT = this.crestT = t; }
+      }
+      return false;
+    }
+    // Phase « down »
+    if (y <= this.low) { this.low = this.crest = y; this.lowT = this.crestT = t; }
+    if (y > this.crest) { this.crest = y; this.crestT = t; }
+    if (y >= this.low + (this.top - this.low) * RETURN) {
+      const why = t - this.topT < MIN_REP_MS ? "trop rapide" : this.standing > 0.3 ? "debout" : this.handsPlanted() ? "" : "mains pas posées au sol";
+      this.startUp(t);
+      if (why) { this.reject = why; return false; }
+      this.reject = ""; this.count++;
+      return true;
+    }
+    // Remontée incomplète puis nouvelle descente, ou pause en haut : on repart de là au lieu de rester bloqué.
+    const climbed = this.crest - this.low;
+    if (climbed > (this.top - this.low) * 0.35 && y < this.crest - climbed * 0.6 && t - this.crestT > 200) {
+      this.reject = "remontée incomplète"; this.top = this.crest; this.topT = this.crestT; this.low = this.crest = y; this.lowT = this.crestT = t;
+    } else if (y > this.arm * ARMS_UP && y > this.crest * 0.92 && t - this.lowT > 1500 && t - this.crestT > 700) {
+      this.reject = "remontée incomplète"; this.startUp(t);
+    }
+    return false;
   }
 
-  // Dans une pompe, les épaules bougent et les mains restent au sol. Dans un squat ou en
-  // se relevant, les mains bougent avec le corps. On garde la main la plus stable des deux.
+  // Dans une pompe, les épaules bougent et les mains restent au sol. En se relevant ou en
+  // bougeant les bras, c'est l'inverse. On garde la main la plus stable des deux.
   handsPlanted() {
-    const pts = this.track.filter(p => p.t >= this.peakT);
-    const range = f => {
-      const v = pts.map(f).sort((x, y) => x - y);
-      return v[Math.floor((v.length - 1) * 0.92)] - v[Math.ceil((v.length - 1) * 0.08)];
-    };
-    const hand = i => Math.hypot(range(p => p.w[i].x), range(p => p.w[i].y));
-    return Math.min(hand(0), hand(1)) < range(p => p.sy) * PLANTED;
+    const pts = this.track.filter(p => p.t >= this.topT);
+    // Pour les mains, on regarde la moitié centrale des positions : un tremblement ne compte pas.
+    const range = (f, cut) => { const v = pts.map(f); return quantile(v, 1 - cut) - quantile(v, cut); };
+    const hand = i => Math.hypot(range(p => p.w[i].x, HAND_CUT), range(p => p.w[i].y, HAND_CUT));
+    return Math.min(hand(0), hand(1)) < range(p => p.sy, 0.08) * PLANTED;
   }
 
-  // Corps perdu : on garde le compte, et la position repart de zéro après 0,7 s.
+  // Corps perdu un instant (souvent en bas de la pompe) : la pompe en cours est gardée.
   lost(t, issue) {
     this.lostSince ||= t;
-    if (t - this.lostSince > 700) { const since = this.lostSince; this.reset(); this.lostSince = since; }
-    return { rep: false, issue, phase: this.phase, depth: 0 };
+    if (t - this.lostSince > HOLD_MS && this.phase !== "search") { const since = this.lostSince; this.reset(); this.lostSince = since; }
+    return this.state(false, t - this.lostSince > 500 ? issue : null);
   }
 
-  state(rep) {
+  state(rep, issue) {
     // depth : 0 bras tendus, 1 assez bas pour que la pompe compte.
-    const depth = this.peak ? (this.peak - this.h) / (this.peak * (1 - DOWN)) : 0;
-    return { rep, issue: null, phase: this.phase, depth: Math.max(0, Math.min(1, depth)) };
+    const depth = this.top && this.height !== null && this.phase !== "search" ? (1 - this.height / this.top) / (1 - DOWN) : 0;
+    return { rep, issue, phase: this.phase, depth: Math.max(0, Math.min(1, depth)), percent: Math.round(depth * 100), h: this.h, peak: this.peak, standing: this.standing, reject: this.reject };
   }
 }
 
 // ---------- Caméra ----------
 const MESSAGES = {
-  nobody: "Place-toi devant la caméra, en position de pompe.",
-  arms: "Recule un peu : épaules et mains doivent être dans l'image.",
+  nobody: "Je ne te vois pas. Recule : tête, épaules et mains dans l'image.",
+  arms: "Recule un peu : tête, épaules et mains dans l'image.",
   standing: "Mets-toi en position de pompe, mains au sol.",
   search: "Tends les bras pour commencer.",
   up: "Prêt. Descends.",
@@ -162,7 +225,7 @@ const MESSAGES = {
 const LINKS = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24]];
 
 export class PushupCounter {
-  // onCount(total) à chaque pompe, onStatus(texte, type), onFrame({ phase, depth, issue, fps, model })
+  // onCount(total) à chaque pompe, onStatus(texte, type), onFrame(état du détecteur + fps, ms, model)
   constructor({ onCount, onStatus, onFrame }) {
     Object.assign(this, { onCount, onStatus, onFrame });
     this.detector = new RepDetector();
@@ -170,6 +233,7 @@ export class PushupCounter {
     this.running = false; this.stopped = false;
     this.lastRun = 0; this.lastVideoTime = -1; this.raf = 0;
     this.times = []; this.fps = 0; this.errors = 0; this.status = ""; this.statusAt = 0;
+    this.log = []; this.reject = "";
   }
 
   // Si l'utilisateur ferme la fenêtre pendant le chargement, tout est libéré.
@@ -237,15 +301,33 @@ export class PushupCounter {
       if (this.errors === 8) this.replaceEngine([["lite", this.engine.delegate === "CPU" ? "GPU" : "CPU"], ["full", "CPU"]]);
       return;
     }
-    this.checkSpeed(performance.now() - now);
+    this.ms = performance.now() - now;
+    this.checkSpeed(this.ms);
     const s = pose ? this.detector.update(pose, w / h, now) : this.detector.lost(now, "nobody");
     this.draw(pose, s, w, h);
     if (s.rep) { this.count++; this.onCount(this.count); }
-    this.onFrame({ ...s, fps: this.fps, model: `${this.engine.model} ${this.engine.delegate}` });
+    this.record(now, pose, s, w, h);
+    this.onFrame({ ...s, fps: this.fps, ms: this.ms, model: `${this.engine.model} ${this.engine.delegate}`, person: !!pose });
+    const refused = s.reject && s.reject !== this.reject;
+    this.reject = s.reject;
     if (s.rep) this.setStatus("Pompe comptée !", "good", true);
+    else if (refused) { this.setStatus(`Pas comptée : ${s.reject}.`, "warn", true); this.statusAt += 900; }
     else if (s.issue) this.setStatus(MESSAGES[s.issue], "warn");
     else if (s.phase === "up" && s.depth > 0.4) this.setStatus(MESSAGES.lower, "go");
     else this.setStatus(MESSAGES[s.phase], s.phase === "down" ? "good" : "go");
+  }
+
+  // Points du corps des 90 dernières secondes, sans aucune image : permet de rejouer le test.
+  record(now, pose, s, w, h) {
+    const last = this.log.at(-1);
+    if (last && !s.rep && now - last.t < 60) return;
+    const points = pose ? [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28].map(i => [i, +pose[i].x.toFixed(3), +pose[i].y.toFixed(3), +(pose[i].visibility ?? 1).toFixed(2)]) : null;
+    this.log.push({ t: Math.round(now), rep: s.rep, phase: s.phase, issue: s.issue, h: s.h === null ? null : +s.h.toFixed(3), peak: +s.peak.toFixed(3), standing: +s.standing.toFixed(2), reject: s.reject, ms: Math.round(this.ms), size: [w, h], points });
+    while (now - this.log[0].t > LOG_MS) this.log.shift();
+  }
+
+  report() {
+    return JSON.stringify({ counter: COUNTER_VERSION, count: this.count, fps: +this.fps.toFixed(1), model: this.engine ? `${this.engine.model} ${this.engine.delegate}` : null, video: [this.video?.videoWidth, this.video?.videoHeight], device: navigator.userAgent, frames: this.log });
   }
 
   // Message stable : il reste au moins une demi-seconde à l'écran.

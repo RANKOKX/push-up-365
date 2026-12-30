@@ -3,7 +3,10 @@ import {
   doc, getDoc, setDoc, updateDoc, collection, addDoc, getDocs, query, where,
   serverTimestamp, runTransaction, limit
 } from "./firebase.js";
-import { PushupCounter } from "./counter.js";
+import { PushupCounter, COUNTER_VERSION } from "./counter.js?v=7";
+
+// Version affichée à côté du logo : elle prouve que le téléphone n'est pas resté sur l'ancien cache.
+const APP_VERSION = 7;
 
 const $ = id => document.getElementById(id);
 const state = { user:null, profile:null, groups:[], days:{}, counter:null, deferredInstall:null, tab:"home", session:null, queue:{}, sound:true, podiumId:null, podiumLoad:0 };
@@ -24,7 +27,7 @@ function hide(id){$(id).classList.add("hidden");}
 function setConnection(online){$("connection-state").innerHTML=`<i style="background:${online?"var(--green)":"#ff7777"}"></i> ${online?"En ligne":"Hors ligne"}`;}
 window.addEventListener("online",()=>{setConnection(true);flushReps();});window.addEventListener("offline",()=>setConnection(false));setConnection(navigator.onLine);
 
-if ("serviceWorker" in navigator) window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
+if ("serviceWorker" in navigator) window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).then(r=>r.update()).catch(()=>{}));
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();state.deferredInstall=e;show("install-btn");});
 $("install-btn").addEventListener("click",async()=>{if(!state.deferredInstall)return;state.deferredInstall.prompt();await state.deferredInstall.userChoice;state.deferredInstall=null;hide("install-btn");});
 
@@ -51,6 +54,8 @@ $("start-session").addEventListener("click",()=>startSession(false));
 $("test-camera").addEventListener("click",()=>startSession(true));
 $("finish-session").addEventListener("click",()=>finishSession());
 $("undo-rep").addEventListener("click",undoRep);
+$("share-diag").addEventListener("click",shareDiagnostic);
+document.querySelectorAll("[data-version]").forEach(el=>{el.textContent=APP_VERSION===COUNTER_VERSION?`v${APP_VERSION}`:`v${APP_VERSION} / compteur v${COUNTER_VERSION}`;});
 $("camera-sound").addEventListener("click",()=>setSound(!state.sound));
 
 function authError(e){const code=e?.code||"";return ({ "auth/unauthorized-domain":"Ajoute le domaine GitHub Pages dans Firebase Authentication > Paramètres > Domaines autorisés.","auth/popup-blocked":"Autorise les fenêtres pop-up pour te connecter avec Google.","auth/popup-closed-by-user":"Connexion annulée."})[code]||`Erreur Firebase : ${e?.message||"inconnue"}`;}
@@ -415,7 +420,7 @@ async function startSession(test=false){
   state.session={test,day,count:0,celebrated:!!day&&countOn(dateKey(today))>=day,error:null};
   $("camera-eyebrow").textContent=test?"TEST, RIEN N’EST ENREGISTRÉ":"SÉANCE EN COURS";
   $("finish-session").textContent=test?"Terminer le test":"Terminer";
-  $("camera-diag").classList.toggle("hidden",!test);$("camera-diag").textContent="";
+  $("camera-diag").textContent="En attente de la caméra…";
   $("camera-placeholder").classList.remove("hidden");$("camera-frame").dataset.phase="wait";$("depth-fill").style.transform="scaleY(0)";
   $("camera-sound").setAttribute("aria-pressed",String(state.sound));
   show("camera-modal");document.body.classList.add("no-scroll");updateLive();updateSave();
@@ -428,7 +433,7 @@ async function startSession(test=false){
       $("camera-placeholder").classList.add("hidden");
       frame.dataset.phase=f.issue?"lost":f.phase;$("depth-fill").style.transform=`scaleY(${f.depth})`;
       if(!state.session.day||test)setRing("live-ring",f.depth);
-      if(test)$("camera-diag").textContent=`${Math.round(f.fps)} images/s · modèle ${f.model}`;
+      showDiagnostic(f);
     }
   });
   state.counter=counter;keepScreenOn(true);
@@ -440,6 +445,25 @@ async function startSession(test=false){
     closeCamera();
     toast(e.name==="NotAllowedError"?"Caméra refusée. Autorise-la dans les réglages du navigateur, puis réessaie.":e.message||"Impossible de démarrer la caméra.");
   }
+}
+const PHASES={search:"position",up:"haut",down:"bas"};
+let diagAt=0;
+function showDiagnostic(f){
+  const now=performance.now();if(now-diagAt<200&&!f.rep)return;diagAt=now;
+  const n=x=>x===null?"—":x.toFixed(2).replace(".",",");
+  $("camera-diag").textContent=[
+    `Phase ${PHASES[f.phase]} · profondeur ${Math.max(0,f.percent)} %`,
+    `h ${n(f.h)} · pic ${n(f.peak)} · debout ${Math.round(f.standing*100)} %`,
+    `${Math.round(f.fps)} i/s · ${Math.round(f.ms)} ms · ${f.model} · v${COUNTER_VERSION}`,
+    f.person?`Dernier refus : ${f.reject||"aucun"}`:"Corps non détecté"
+  ].join("\n");
+}
+// Fichier de diagnostic : positions du corps seulement, aucune image. Rien ne part sans un partage volontaire.
+async function shareDiagnostic(){
+  if(!state.counter)return;
+  const file=new File([state.counter.report()],"diagnostic-pompes.json",{type:"application/json"});
+  if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file],title:"Diagnostic PUSH-UP 365"});return;}catch(e){if(e.name==="AbortError")return;}}
+  const a=document.createElement("a");a.href=URL.createObjectURL(file);a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
 function onRep(){
   const s=state.session;s.count++;if(!s.test)queueReps(1);
