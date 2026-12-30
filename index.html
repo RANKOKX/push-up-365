@@ -8,7 +8,7 @@
   <title>PUSH-UP 365</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css?v=7">
+  <link rel="stylesheet" href="./style.css?v=8">
 </head>
 <body>
   <!-- Dégradé commun aux anneaux : hors des onglets, sinon il disparaît quand l'onglet est masqué -->
@@ -42,6 +42,8 @@
     </section>
 
     <section id="app-screen" class="hidden">
+      <div id="sync-banner" class="sync-banner hidden" role="alert"><span id="sync-text"></span><button id="sync-retry" class="btn btn-secondary" type="button">Réessayer</button></div>
+
       <section id="tab-home" class="tab-panel">
         <div class="dashboard-head">
           <div><div class="eyebrow"><span class="pulse"></span> CHALLENGE OFFICIEL</div><h1>Salut <span id="user-firstname">Champion</span><span class="green-dot">.</span></h1><p id="today-label" class="muted">Ton objectif du jour</p></div>
@@ -165,7 +167,7 @@
           <div class="hero-count"><strong id="live-count" aria-live="polite">0</strong></div>
         </div>
         <div class="cam-side">
-          <div id="live-info" class="live-info"><div><small>Total du jour</small><b id="live-total">0</b></div><div><small>Objectif</small><b id="live-target">0</b></div></div>
+          <div id="live-info" class="live-info"><div><small>Total du jour</small><b id="live-total">0</b></div><div id="live-goal"><small>Objectif</small><b id="live-target">0</b></div></div>
           <p id="camera-save" class="camera-save"></p>
         </div>
         <div class="diag"><p id="camera-diag" class="camera-diag"></p><button id="share-diag" class="text-btn" type="button">Envoyer le diagnostic</button></div>
@@ -186,6 +188,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script type="module" src="./app.js?v=7"></script>
+  <script type="module" src="./app.js?v=8"></script>
 </body>
 </html>

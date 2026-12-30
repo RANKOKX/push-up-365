@@ -180,3 +180,8 @@ body.has-nav .toast{bottom:calc(98px + env(safe-area-inset-bottom))}
 @media(max-height:640px){.camera-modal .fineprint{display:none}}
 @media(orientation:landscape) and (min-width:640px){.cam-body{grid-template-columns:minmax(0,1.25fr) minmax(260px,1fr);align-items:center;flex:1}.camera-frame{width:min(100%,calc((100vh - 110px)*var(--ar)))}}
 @media(prefers-reduced-motion:reduce){.rep-burst.go,.podium-step{animation-duration:.01s}.ring-value,.depth i{transition:none}}
+
+/* Pompes pas encore enregistrées : visible sur tous les écrans */
+.sync-banner{position:sticky;top:10px;z-index:9;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;padding:12px 14px;border:1px solid #ffbf47;border-radius:16px;background:#2a2110;color:#ffd58b;font-size:14px;line-height:1.4;font-weight:650}
+.sync-banner .btn{flex:none;font-size:13px;padding:10px 12px}
+.toast{max-width:min(92vw,420px)}

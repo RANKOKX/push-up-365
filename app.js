@@ -6,10 +6,10 @@ import {
 import { PushupCounter, COUNTER_VERSION } from "./counter.js?v=7";
 
 // Version affichée à côté du logo : elle prouve que le téléphone n'est pas resté sur l'ancien cache.
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 
 const $ = id => document.getElementById(id);
-const state = { user:null, profile:null, groups:[], days:{}, counter:null, deferredInstall:null, tab:"home", session:null, queue:{}, sound:true, podiumId:null, podiumLoad:0 };
+const state = { user:null, profile:null, groups:[], days:{}, groupIds:[], groupsAt:0, stale:false, counter:null, deferredInstall:null, tab:"home", session:null, queue:{}, saveError:null, refused:[], sound:true, podiumId:null, podiumLoad:0 };
 let today = new Date();
 const dateKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const start2027 = new Date(2027,0,1), end2027 = new Date(2028,0,1);
@@ -19,15 +19,26 @@ const safeText = s => String(s ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&
 const plural = (n,word) => `${n} ${word}${n>1?"s":""}`;
 const isPodium = g => g.activity==="podium";
 const podiums = () => state.groups.filter(isPodium);
-const dbError = e => e?.code==="permission-denied" ? "accès refusé par Firebase. Il faut republier firestore.rules dans la console Firebase." : e?.message||"inconnue";
+const dbError = e => e?.code==="permission-denied" ? "accès refusé par Firebase. Il faut republier firestore.rules dans la console Firebase."
+  : e?.code==="resource-exhausted" ? "limite gratuite de Firebase atteinte pour aujourd'hui."
+  : e?.code==="unavailable" ? "pas de connexion." : e?.message||"inconnue";
 let toastTimer;
-function toast(message){$("toast").textContent=message;$("toast").classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").classList.remove("show"),3000);}
+function toast(message,ms=3000){$("toast").textContent=message;$("toast").classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").classList.remove("show"),ms);}
+// Une demande qui traîne est traitée comme une coupure : elle sera refaite.
+const offlineError = () => Object.assign(new Error("Pas de connexion."),{code:"unavailable"});
+function withTimeout(promise,ms=15000){let timer;return Promise.race([promise,new Promise((_,no)=>{timer=setTimeout(()=>no(offlineError()),ms);})]).finally(()=>clearTimeout(timer));}
+// Sur un réseau faible, getDocs renvoie une liste vide sans erreur : on refuse cette réponse.
+async function serverDocs(ref){const snap=await withTimeout(getDocs(ref));if(snap.metadata?.fromCache)throw offlineError();return snap;}
 function show(id){$(id).classList.remove("hidden");}
 function hide(id){$(id).classList.add("hidden");}
 function setConnection(online){$("connection-state").innerHTML=`<i style="background:${online?"var(--green)":"#ff7777"}"></i> ${online?"En ligne":"Hors ligne"}`;}
-window.addEventListener("online",()=>{setConnection(true);flushReps();});window.addEventListener("offline",()=>setConnection(false));setConnection(navigator.onLine);
+window.addEventListener("online",()=>{setConnection(true);catchUp();});window.addEventListener("offline",()=>setConnection(false));setConnection(navigator.onLine);
 
-if ("serviceWorker" in navigator) window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).then(r=>r.update()).catch(()=>{}));
+if ("serviceWorker" in navigator) window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).then(r=>{swRegistration=r;return r.update();}).catch(()=>{}));
+let swRegistration=null, reloadWanted=false;
+// Une nouvelle version vient d'être installée : la page se recharge seule, jamais pendant une séance.
+navigator.serviceWorker?.addEventListener("message",e=>{if(e.data?.version>APP_VERSION){reloadWanted=true;reloadIfFree();}});
+function reloadIfFree(){if(reloadWanted&&!state.counter&&$("group-modal").classList.contains("hidden"))location.reload();}
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();state.deferredInstall=e;show("install-btn");});
 $("install-btn").addEventListener("click",async()=>{if(!state.deferredInstall)return;state.deferredInstall.prompt();await state.deferredInstall.userChoice;state.deferredInstall=null;hide("install-btn");});
 
@@ -35,7 +46,7 @@ $("google-login").addEventListener("click", async()=>{
   if(!configured){$("firebase-warning").textContent="Firebase n'est pas encore configuré. Complète firebase.js avec les informations de ton projet Firebase, puis recharge la page.";show("firebase-warning");return;}
   try{await signInWithPopup(auth,provider);}catch(e){toast(authError(e));}
 });
-$("signout-btn").addEventListener("click",async()=>{if(auth)await signOut(auth);});
+$("signout-btn").addEventListener("click",async()=>{if(!auth)return;if(unsent())await flushReps();await signOut(auth);});
 $("profile-btn").addEventListener("click",()=>openTab("profile"));
 document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>openTab(b.dataset.tab)));
 document.querySelectorAll("[data-open-tab]").forEach(b=>b.addEventListener("click",()=>openTab(b.dataset.openTab)));
@@ -55,7 +66,8 @@ $("test-camera").addEventListener("click",()=>startSession(true));
 $("finish-session").addEventListener("click",()=>finishSession());
 $("undo-rep").addEventListener("click",undoRep);
 $("share-diag").addEventListener("click",shareDiagnostic);
-document.querySelectorAll("[data-version]").forEach(el=>{el.textContent=APP_VERSION===COUNTER_VERSION?`v${APP_VERSION}`:`v${APP_VERSION} / compteur v${COUNTER_VERSION}`;});
+$("sync-retry").addEventListener("click",()=>catchUp(true));
+document.querySelectorAll("[data-version]").forEach(el=>{el.textContent=`v${APP_VERSION}`;});
 $("camera-sound").addEventListener("click",()=>setSound(!state.sound));
 
 function authError(e){const code=e?.code||"";return ({ "auth/unauthorized-domain":"Ajoute le domaine GitHub Pages dans Firebase Authentication > Paramètres > Domaines autorisés.","auth/popup-blocked":"Autorise les fenêtres pop-up pour te connecter avec Google.","auth/popup-closed-by-user":"Connexion annulée."})[code]||`Erreur Firebase : ${e?.message||"inconnue"}`;}
@@ -72,6 +84,8 @@ function renderTab(){
   if(!state.user)return;
   if(state.tab==="groups")renderGroups();
   if(state.tab==="podium")renderPodium();
+  // Groupe rejoint sur un autre appareil, ou total différent quelque part : on remet à jour.
+  if(state.tab==="groups"||state.tab==="podium")reconcile();
 }
 // L'app peut rester ouverte plusieurs jours : la date est revérifiée régulièrement.
 function refreshToday(){
@@ -83,41 +97,73 @@ setInterval(refreshToday,30000);
 document.addEventListener("visibilitychange",()=>{
   if(document.visibilityState!=="visible"){flushReps();return;}
   if(state.counter){resumeCamera();return;}
-  if(!refreshToday())renderTab();
+  swRegistration?.update().catch(()=>{});
+  refreshToday();catchUp();
 });
 function localProfile(user){return {displayName:user.displayName||"Participant",photoURL:user.photoURL||"",email:user.email||""};}
 async function loadProfile(user){
-  const ref=doc(db,"users",user.uid), snap=await getDoc(ref);
+  const ref=doc(db,"users",user.uid), snap=await withTimeout(getDoc(ref));
   if(!snap.exists()) await setDoc(ref,{displayName:user.displayName||"Participant",photoURL:user.photoURL||"",email:user.email||"",createdAt:serverTimestamp()});
   state.profile=localProfile(user);
 }
+// Les jours de 2027 sont dans users/{uid}/days. Hors 2027, les règles refusent ces documents :
+// le total du jour (échauffement) est alors gardé dans le profil.
+const warmups = profile => Object.fromEntries(Object.entries(profile.echauffement||{}).map(([key,count])=>[key,{date:key,day:0,count,completed:false}]));
 async function loadDays(){
-  state.days={};
-  const snap=await getDocs(collection(db,"users",state.user.uid,"days"));
-  snap.forEach(d=>state.days[d.id]=d.data());
+  const uid=state.user.uid;
+  const [snap,profile]=await Promise.all([serverDocs(collection(db,"users",uid,"days")),withTimeout(getDoc(doc(db,"users",uid)))]);
+  const days=profile.exists()?warmups(profile.data()):{};
+  snap.forEach(d=>days[d.id]=d.data());
+  state.days=days;
 }
+// Relit seulement aujourd'hui (pompes faites sur un autre appareil), sans recharger toute l'année.
+async function loadToday(){
+  const uid=state.user.uid, key=dateKey(today), day=challengeDay(today);
+  const snap=await withTimeout(getDoc(day?doc(db,"users",uid,"days",key):doc(db,"users",uid)));
+  if(state.user?.uid!==uid||!snap.exists())return;
+  const log=day?snap.data():warmups(snap.data())[key];
+  if(log)state.days[key]=log;
+}
+// La liste n'est remplacée qu'une fois complète : une pompe envoyée pendant le chargement ne rate aucun groupe.
 async function loadGroups(){
-  state.groups=[];
-  const q=collection(db,"users",state.user.uid,"memberships");
-  const snap=await getDocs(q);
-  // Un groupe illisible ne doit pas bloquer l'ouverture de l'app.
-  const found=await Promise.allSettled(snap.docs.map(m=>getDoc(doc(db,"groups",m.id))));
-  found.forEach(r=>{if(r.status==="fulfilled"&&r.value.exists())state.groups.push({id:r.value.id,...r.value.data()});});
+  const uid=state.user.uid, snap=await serverDocs(collection(db,"users",uid,"memberships"));
+  const ids=snap.docs.map(d=>d.id), known=new Map(state.groups.map(g=>[g.id,g]));
+  const found=await Promise.allSettled(ids.map(id=>withTimeout(getDoc(doc(db,"groups",id)))));
+  if(state.user?.uid!==uid)return;
+  const groups=[], targets=[];
+  found.forEach((r,i)=>{
+    const id=ids[i];
+    if(r.status==="fulfilled"){if(r.value.exists()){groups.push({id,...r.value.data()});targets.push(id);}return;}
+    if(r.reason?.code==="permission-denied")return; // plus membre de ce groupe
+    targets.push(id);if(known.has(id))groups.push(known.get(id)); // illisible pour l'instant, mais les pompes y vont quand même
+  });
+  state.groups=groups;state.groupIds=targets;state.groupsAt=Date.now();
+}
+let groupsLoading=null;
+function refreshGroups(maxAge=30000){
+  if(Date.now()-state.groupsAt<maxAge)return Promise.resolve();
+  groupsLoading||=loadGroups().finally(()=>{groupsLoading=null;});
+  return groupsLoading;
 }
 async function onLogin(user){
-  state.user=user;await loadProfile(user);await Promise.all([loadDays(),loadGroups()]);
+  state.user=user;loadQueue();
+  const loaded=await Promise.allSettled([loadProfile(user),loadDays(),loadGroups()]);
+  // Réseau absent : l'app s'ouvre quand même et complète dès que possible.
+  const refused=loaded.find(x=>x.status==="rejected"&&x.reason?.code!=="unavailable");
+  if(refused)throw refused.reason;
+  state.stale=loaded.some(x=>x.status==="rejected");
   hide("welcome-screen");show("app-screen");show("profile-btn");show("bottom-nav");document.body.classList.add("has-nav");
   $("profile-btn").textContent=(user.displayName||"?").slice(0,1).toUpperCase();
   $("user-firstname").textContent=(user.displayName||"Champion").split(" ")[0];
   $("profile-name").textContent=user.displayName||"Participant";$("profile-email").textContent=user.email||"";
   $("profile-avatar").textContent=(user.displayName||"?").slice(0,1).toUpperCase();
   try{state.podiumId=localStorage.getItem("pushup365-podium");}catch{}
-  loadQueue();render();openTab("home");
-  // Pompes comptées sans connexion la dernière fois : on les envoie maintenant.
-  if(Object.keys(state.queue).length)flushReps().then(ok=>{if(ok)render();});
+  render();openTab("home");catchUp();
 }
 // Total du jour : ce qui est dans Firestore + ce qui attend d'être envoyé.
-const countOn = key => Math.max(0,(state.days[key]?.count||0)+(state.queue[key]||0));
+const waitingOn = key => {const q=state.queue[key];return q?q.wait+(q.lot?.n||0):0;};
+const unsent = () => Object.keys(state.queue).reduce((sum,key)=>sum+waitingOn(key),0);
+const countOn = key => Math.max(0,(state.days[key]?.count||0)+waitingOn(key));
 function setRing(id,ratio){
   const c=$(id), pct=Math.max(0,Math.min(100,ratio*100));
   c.style.strokeDashoffset=100-pct;c.style.opacity=pct>0.5?1:0;
@@ -137,14 +183,15 @@ function renderHome(){
   $("day-number").textContent=d??"—";$("day-chip").classList.toggle("hidden",!d);
   $("day-date").textContent=today.toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
   $("today-label").textContent=d?(done?"Objectif du jour atteint":"Ton objectif du jour"):(daysLeft>0?"Le challenge commence le 1er janvier 2027":"Le challenge 2027 est terminé");
-  $("hero-tag").textContent=d?"OBJECTIF DU JOUR":"COMPTE À REBOURS";
-  $("daily-count").textContent=d?count:(daysLeft>0?`J-${daysLeft}`:"Fini");
-  $("daily-target").textContent=d?`sur ${plural(target,"pompe")}`:(daysLeft>0?"avant le jour 1":"Bravo");
+  // Hors 2027 il n'y a pas d'objectif, mais les pompes du jour comptent et s'affichent.
+  const warm=!d&&count>0;
+  $("hero-tag").textContent=d?"OBJECTIF DU JOUR":warm&&daysLeft>0?`ÉCHAUFFEMENT · J-${daysLeft}`:"COMPTE À REBOURS";
+  $("daily-count").textContent=d||warm?count:(daysLeft>0?`J-${daysLeft}`:"Fini");
+  $("daily-target").textContent=d?`sur ${plural(target,"pompe")}`:warm?`pompe${count>1?"s":""} aujourd’hui`:(daysLeft>0?"avant le jour 1":"Bravo");
   setRing("daily-ring",d?count/target:(daysLeft>0?Math.max(0,1-daysLeft/31):1));
   $("hero-card").classList.toggle("done",done);
-  const canRecord=!!d||podiums().length>0;
-  $("daily-status").textContent=d?(done?`Validé, ${count>target?`${count-target} en plus`:"rien à ajouter"} ✓`:count?`Encore ${plural(target-count,"pompe")}`:"La caméra compte, tout s’ajoute tout seul."):(canRecord?"En attendant, tes pompes comptent pour le Podium.":"En attendant, crée une session Podium pour t’échauffer.");
-  $("start-session").disabled=!canRecord;$("start-session-label").textContent=done?"CONTINUER À LA CAMÉRA":"FAIRE MES POMPES";
+  $("daily-status").textContent=d?(done?`Validé, ${count>target?`${count-target} en plus`:"rien à ajouter"} ✓`:count?`Encore ${plural(target-count,"pompe")}`:"La caméra compte, tout s’ajoute partout."):(daysLeft>0?"Tes pompes comptent déjà dans tes groupes et ton Podium. Le Défi démarre le 1er janvier.":"Tes pompes comptent toujours dans tes groupes et ton Podium.");
+  $("start-session-label").textContent=done?"CONTINUER À LA CAMÉRA":"FAIRE MES POMPES";
   const logs=Object.values(state.days), total=logs.reduce((s,x)=>s+(x.count||0),0), doneDays=logs.filter(x=>x.completed).length;
   $("total-reps").textContent=total;$("days-done").textContent=doneDays;$("streak-days").textContent=streak();$("group-count").textContent=state.groups.length;
   const pct=Math.round(doneDays/365*100);$("year-percent").textContent=pct+"%";$("year-progress").style.width=pct+"%";$("year-done").textContent=`${doneDays} jour${doneDays===1?"":"s"} validé${doneDays===1?"":"s"}`;
@@ -155,8 +202,8 @@ function renderWeek(){
   $("week-strip").innerHTML=["L","M","M","J","V","S","D"].map((letter,i)=>{
     const date=new Date(monday);date.setDate(monday.getDate()+i);
     const key=dateKey(date), d=challengeDay(date), count=countOn(key), done=!!d&&count>=d;
-    const cls=["week-day",done?"done":"",key===dateKey(today)?"today":"",d?"":"off"].join(" ");
-    return `<div class="${cls}" title="${date.toLocaleDateString("fr-FR")}"><small>${letter}</small><span style="--p:${d?Math.min(100,count/d*100):0}%"><b>${done?"✓":d??"·"}</b></span></div>`;
+    const cls=["week-day",done?"done":"",key===dateKey(today)?"today":"",d||count?"":"off"].join(" ");
+    return `<div class="${cls}" title="${date.toLocaleDateString("fr-FR")}"><small>${letter}</small><span style="--p:${d?Math.min(100,count/d*100):0}%"><b>${done?"✓":d??(count||"·")}</b></span></div>`;
   }).join("");
 }
 function renderCalendar(){
@@ -200,19 +247,25 @@ function renderGroups(){
 }
 // Membres d'un groupe avec leur compte du jour.
 async function fetchMembers(group){
-  const key=dateKey(today), snap=await getDocs(collection(db,"groups",group.id,"members"));
+  const key=dateKey(today), snap=await serverDocs(collection(db,"groups",group.id,"members"));
   return Promise.all(snap.docs.map(async m=>{
     const day=await getDoc(doc(db,"groups",group.id,"members",m.id,"days",key)), data=day.exists()?day.data():{};
     return {id:m.id,name:m.data().displayName||"Participant",count:data.count||0,completed:data.completed===true};
   }));
 }
+// Ma propre ligne montre toujours le total du jour, le même que sur l'Accueil.
+function withMyTotal(rows){
+  const me=rows.find(r=>r.id===state.user.uid), key=dateKey(today), day=challengeDay(today);
+  if(me&&(state.days[key]||waitingOn(key))){me.count=countOn(key);me.completed=!!day&&me.count>=day;}
+  return rows;
+}
 async function loadGroupMembers(group,container){
   try{
-    const rows=await fetchMembers(group);container.innerHTML="";
+    const rows=withMyTotal(await fetchMembers(group));container.innerHTML="";
     const target=challengeDay(today);
     rows.sort((a,b)=>b.count-a.count).forEach(r=>{
       const row=document.createElement("div");row.className="member-row";
-      const status=!target?"Départ le 1er janvier":r.completed?`✓ ${plural(r.count,"pompe")}`:`${r.count} / ${target}`;
+      const status=!target?(r.count?plural(r.count,"pompe"):"Pas encore de pompes"):r.completed?`✓ ${plural(r.count,"pompe")}`:`${r.count} / ${target}`;
       row.innerHTML=`<div><span>${safeText(r.name)}${r.id===state.user.uid?" (toi)":""}</span><span class="member-status ${r.completed?"":"pending"}">${status}</span></div><div class="member-bar"><i style="width:${target?Math.min(100,r.count/target*100):0}%"></i></div>`;
       container.appendChild(row);
     });
@@ -239,7 +292,7 @@ async function renderPodium(){
   // Changement de session : on n'affiche pas le classement de la précédente.
   if($("podium-stage").dataset.group!==group.id){$("podium-stage").dataset.group=group.id;drawPodium([]);$("podium-mine").textContent="—";$("podium-message").textContent="Chargement du classement…";}
   try{
-    const rows=await fetchMembers(group);
+    const rows=withMyTotal(await fetchMembers(group));
     if(load!==state.podiumLoad)return;
     if(!rows.length){$("podium-message").textContent="Classement indisponible. Vérifie ta connexion.";return;}
     rows.sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name,"fr"));
@@ -299,9 +352,8 @@ async function createGroup(e){
 async function afterGroupChange(groupId){
   await loadGroups();render();
   const group=state.groups.find(g=>g.id===groupId);if(!group)return;
-  // Les pompes déjà faites aujourd'hui apparaissent aussi dans un nouveau groupe Challenge.
-  const key=dateKey(today), log=state.days[key];
-  if(log&&!isPodium(group))await setDoc(doc(db,"groups",groupId,"members",state.user.uid,"days",key),{date:key,day:log.day,count:log.count,completed:log.completed,updatedAt:serverTimestamp()});
+  // Les pompes déjà faites aujourd'hui apparaissent tout de suite, dans un groupe comme dans un Podium.
+  await flushReps();await reconcile(true);
   openGroup(group);
 }
 async function joinGroup(e){
@@ -313,67 +365,150 @@ async function joinGroup(e){
       if(!inv.exists())throw new Error("CODE_INVALID");
       // Le groupe n'est pas lu ici : les règles réservent sa lecture aux membres.
       const id=inv.data().groupId, uid=state.user.uid;
-      if(state.groups.some(g=>g.id===id))return id;
+      if(state.groupIds.includes(id))return id;
       tx.set(doc(db,"groups",id,"members",uid),{uid,displayName:state.user.displayName||"Participant",inviteCode:code,joinedAt:serverTimestamp()});
       tx.set(doc(db,"users",uid,"memberships",id),{groupId:id,joinedAt:serverTimestamp()});
       return id;
     });
-    const already=state.groups.some(g=>g.id===groupId);
+    const already=state.groupIds.includes(groupId);
     hide("group-modal");$("invite-code").value="";await afterGroupChange(groupId);toast(already?"Tu es déjà dans ce groupe.":"C’est bon, tu as rejoint le groupe !");
   }catch(err){$("group-modal-message").textContent=err.message==="CODE_INVALID"?"Code invalide. Vérifie le code auprès de ton ami.":`Impossible de rejoindre : ${dbError(err)}`;show("group-modal-message");}
   finally{button.disabled=false;}
 }
 
 // ---------- Enregistrement automatique ----------
-// Chaque pompe comptée entre dans une file gardée sur l'appareil, puis part vers Firestore.
-// Une coupure de réseau ou une app fermée ne fait donc rien perdre.
+// Une seule source : le total du jour de la personne. À chaque envoi, ce total est recopié tel quel
+// dans tous ses groupes et tous ses Podiums. L'écran de départ ne change rien, et rien ne diverge.
+//
+// Chaque pompe entre d'abord dans une file gardée sur l'appareil : { "2027-01-04": { wait, lot } }.
+// wait : pompes pas encore parties. lot : { id, n } en cours d'envoi. Le numéro du lot est noté dans
+// Firestore : un lot renvoyé après une coupure n'est jamais compté deux fois.
 let flushing=null, flushTimer=0, lastFlush=0;
 const queueName = () => `pushup365-attente-${state.user?.uid}`;
-function loadQueue(){try{state.queue=JSON.parse(localStorage.getItem(queueName()))||{};}catch{state.queue={};}}
+const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+function loadQueue(){
+  let saved={};try{saved=JSON.parse(localStorage.getItem(queueName()))||{};}catch{}
+  // La version 7 gardait un simple nombre par jour.
+  state.queue=Object.fromEntries(Object.entries(saved).map(([key,q])=>[key,typeof q==="number"?{wait:q,lot:null}:q]));
+}
 function saveQueue(){try{localStorage.setItem(queueName(),JSON.stringify(state.queue));}catch{}}
 function queueReps(n){
-  const key=dateKey(today);state.queue[key]=(state.queue[key]||0)+n;saveQueue();
+  const q=state.queue[dateKey(today)]||={wait:0,lot:null};q.wait+=n;saveQueue();
   // Un envoi toutes les 5 secondes au plus, pour rester loin des limites gratuites de Firebase.
   clearTimeout(flushTimer);flushTimer=setTimeout(flushReps,Math.max(800,5000-(Date.now()-lastFlush)));
 }
+// Envoie toute la file. Renvoie true seulement quand Firestore a confirmé.
 function flushReps(){
   clearTimeout(flushTimer);
   if(!state.user)return Promise.resolve(false);
-  flushing||=(async()=>{
-    try{
-      for(const key of Object.keys(state.queue)){
-        let n;
-        while((n=state.queue[key])){
-          const log=await addReps(n,key);
-          state.queue[key]-=n;if(log)state.days[key]=log;saveQueue();
-        }
-        delete state.queue[key];saveQueue();
-      }
-      if(state.session)state.session.error=null;
-      return true;
-    }catch(e){
-      if(state.session)state.session.error=e;
-      flushTimer=setTimeout(flushReps,8000);
-      return false;
-    }finally{lastFlush=Date.now();flushing=null;updateSave();}
-  })();
+  if(flushing)return flushing;
+  if(!Object.keys(state.queue).length){state.saveError=null;updateSave();renderSync();return Promise.resolve(true);}
+  // « flushing » est remis à zéro après coup, dans finally : le faire dans la fonction elle-même
+  // laissait la version 7 bloquée, et plus aucune pompe ne partait.
+  flushing=sendQueue().finally(()=>{flushing=null;lastFlush=Date.now();updateSave();renderSync();});
   return flushing;
 }
-// Ajoute n pompes au total du jour : Challenge 2027, groupes du challenge et sessions Podium.
-async function addReps(n,key){
-  const uid=state.user.uid, day=challengeDay(new Date(`${key}T12:00:00`));
-  const dayRef=g=>doc(db,"groups",g.id,"members",uid,"days",key), podiumRefs=podiums().map(dayRef);
-  return runTransaction(db,async tx=>{
-    const countIn=snap=>snap?.exists()?(snap.data().count||0):0;
-    const mineRef=day?doc(db,"users",uid,"days",key):null, mine=mineRef?await tx.get(mineRef):null;
-    const olds=await Promise.all(podiumRefs.map(ref=>tx.get(ref)));
-    podiumRefs.forEach((ref,i)=>tx.set(ref,{date:key,day:0,count:Math.max(0,countIn(olds[i])+n),completed:false,updatedAt:serverTimestamp()}));
-    if(!day)return null;
-    const count=Math.max(0,countIn(mine)+n), log={date:key,day,count,completed:count>=day};
-    tx.set(mineRef,{...log,updatedAt:serverTimestamp()});
-    state.groups.filter(g=>!isPodium(g)).forEach(g=>tx.set(dayRef(g),{...log,updatedAt:serverTimestamp()}));
+async function sendQueue(){
+  try{
+    await refreshGroups();
+    for(const key of Object.keys(state.queue)){
+      const q=state.queue[key];
+      while(q.lot||q.wait){
+        if(!q.lot){q.lot={id:newId(),n:q.wait};q.wait=0;saveQueue();}
+        await syncDay(key,q.lot);
+        q.lot=null;saveQueue();
+      }
+      delete state.queue[key];saveQueue();
+    }
+    state.saveError=null;
+    return true;
+  }catch(e){
+    console.error("Enregistrement impossible",e);
+    state.saveError=e;flushTimer=setTimeout(flushReps,8000);
+    return false;
+  }
+}
+// Écrit le total du jour partout, en une seule fois : tout passe ou rien ne passe.
+async function syncDay(key,lot=null){
+  const uid=state.user.uid, day=challengeDay(new Date(`${key}T12:00:00`)), ids=[...state.groupIds];
+  const profileRef=doc(db,"users",uid), mineRef=day?doc(db,"users",uid,"days",key):null;
+  // Premier envoi du jour : on reprend ce qu'une ancienne version aurait écrit dans les groupes seulement.
+  const floor=state.days[key]?state.days[key].count:Math.max(0,...await myCounts(key,ids));
+  const write=targets=>withTimeout(runTransaction(db,async tx=>{
+    const profile=await tx.get(profileRef), mine=mineRef?await tx.get(mineRef):null, data=profile.exists()?profile.data():{};
+    const saved=mineRef?(mine.exists()?mine.data().count||0:null):data.echauffement?.[key]??null;
+    const lots=data.lots||[], add=lot&&!lots.includes(lot.id)?lot.n:0;
+    const count=Math.max(0,(saved??floor)+add), log={date:key,day:day||0,count,completed:!!day&&count>=day};
+    const profileUpdate={};
+    if(add)profileUpdate.lots=[...lots,lot.id].slice(-40);
+    if(!mineRef)profileUpdate.echauffement={[key]:count};
+    if(Object.keys(profileUpdate).length)tx.set(profileRef,profileUpdate,{merge:true});
+    if(mineRef)tx.set(mineRef,{...log,updatedAt:serverTimestamp()});
+    targets.forEach(id=>tx.set(doc(db,"groups",id,"members",uid,"days",key),{...log,updatedAt:serverTimestamp()}));
     return log;
+  }));
+  const refused=[];let log;
+  try{log=await write(ids);}
+  catch(e){
+    if(e.code!=="permission-denied"||!ids.length)throw e;
+    // Un groupe qui refuse ne doit pas bloquer les autres : total d'abord, puis chaque groupe à part.
+    log=await write([]);
+    for(const id of ids){try{log=await write([id]);}catch(error){if(error.code!=="permission-denied")throw error;refused.push(id);}}
+    state.groupsAt=0;
+  }
+  state.refused=refused;state.days[key]=log;
+  return log;
+}
+// Mes pompes du jour telles qu'elles sont écrites dans chaque groupe.
+async function myCounts(key,ids=state.groupIds){
+  const found=await Promise.allSettled(ids.map(id=>withTimeout(getDoc(doc(db,"groups",id,"members",state.user.uid,"days",key)))));
+  return found.map(r=>{
+    if(r.status==="fulfilled")return r.value.exists()?r.value.data().count||0:0;
+    if(r.reason?.code==="permission-denied")return 0;
+    throw r.reason;
   });
+}
+// Compare le total du jour avec chaque groupe, et corrige ceux qui diffèrent.
+let reconciling=null, reconciledAt=0;
+function reconcile(force=false){
+  if(!state.user||state.counter||flushing||unsent()||(!force&&Date.now()-reconciledAt<20000))return Promise.resolve(reconciling);
+  reconciling||=(async()=>{
+    try{
+      await refreshGroups(force?0:30000);
+      const key=dateKey(today), counts=await myCounts(key), total=state.days[key]?.count;
+      if(total===undefined?counts.some(c=>c>0):counts.some(c=>c!==total)){await syncDay(key);render();}
+      reconciledAt=Date.now();
+    }catch(e){if(e.code!=="unavailable")console.error("Vérification des groupes impossible",e);}
+    finally{reconciling=null;renderSync();}
+  })();
+  return reconciling;
+}
+// À l'ouverture, au retour du réseau ou au retour dans l'app : tout ce qui manque est rattrapé.
+async function catchUp(asked=false){
+  if(!state.user)return;
+  if(asked)toast("Nouvel essai…",8000);
+  const sent=await flushReps();
+  if(!state.user)return;
+  try{if(!state.counter){await Promise.all([state.stale?loadDays():loadToday(),refreshGroups(state.stale?0:30000)]);state.stale=false;}}
+  catch(e){if(e.code==="unavailable"){state.stale=true;clearTimeout(flushTimer);flushTimer=setTimeout(catchUp,8000);}}
+  if(!state.user||state.counter){renderSync();return;}
+  await reconcile();render();renderSync();
+  if(asked)toast(sent&&!state.stale?"Tout est enregistré ✓":"Toujours pas de connexion. Tes pompes restent gardées ici.",4000);
+}
+// Bandeau visible sur tous les écrans tant que quelque chose n'est pas enregistré.
+function renderSync(){
+  const n=unsent(), error=state.saveError, names=state.refused.map(id=>state.groups.find(g=>g.id===id)?.name||"un groupe");
+  let text="";
+  if(error&&n!==0)text=`${n>0?plural(n,"pompe")+" pas encore enregistrée"+(n>1?"s":""):"Une correction n’est pas encore enregistrée"} : ${dbError(error)} ${n>0?"Elles sont gardées sur ce téléphone et repartiront toutes seules.":""}`;
+  else if(names.length)text=`Total enregistré, sauf dans « ${names.join(" », « ")} » : Firebase refuse l’accès à ce groupe.`;
+  else if(state.stale)text="Pas de connexion : tes totaux se mettront à jour dès que le réseau revient.";
+  $("sync-text").textContent=text;$("sync-banner").classList.toggle("hidden",!text);
+}
+// Où les pompes viennent d'arriver, pour le message de confirmation.
+function destinations(day){
+  const g=state.groups.filter(x=>!isPodium(x)&&!state.refused.includes(x.id)).length, p=podiums().filter(x=>!state.refused.includes(x.id)).length;
+  const list=[day?"Défi":"total du jour",g?plural(g,"groupe"):"",p?plural(p,"Podium"):""].filter(Boolean);
+  return list.length>1?`${list.slice(0,-1).join(", ")} et ${list.at(-1)}`:list[0];
 }
 
 // ---------- Séance caméra ----------
@@ -414,10 +549,10 @@ async function startSession(test=false){
   if(state.counter)return;
   refreshToday();
   const day=challengeDay(today);
-  if(!test&&!day&&!podiums().length){toast("Crée d’abord une session Podium, ou utilise le test de la caméra.");return;}
+  if(!test)refreshGroups(5000).catch(()=>{}); // groupe rejoint entre-temps sur un autre appareil
   // Le son doit être débloqué pendant l'appui sur le bouton, sinon iOS le refuse.
   try{audio||=new (window.AudioContext||window.webkitAudioContext)();audio.resume();}catch{}
-  state.session={test,day,count:0,celebrated:!!day&&countOn(dateKey(today))>=day,error:null};
+  state.session={test,day,count:0,celebrated:!!day&&countOn(dateKey(today))>=day};
   $("camera-eyebrow").textContent=test?"TEST, RIEN N’EST ENREGISTRÉ":"SÉANCE EN COURS";
   $("finish-session").textContent=test?"Terminer le test":"Terminer";
   $("camera-diag").textContent="En attente de la caméra…";
@@ -454,7 +589,7 @@ function showDiagnostic(f){
   $("camera-diag").textContent=[
     `Phase ${PHASES[f.phase]} · profondeur ${Math.max(0,f.percent)} %`,
     `h ${n(f.h)} · pic ${n(f.peak)} · debout ${Math.round(f.standing*100)} %`,
-    `${Math.round(f.fps)} i/s · ${Math.round(f.ms)} ms · ${f.model} · v${COUNTER_VERSION}`,
+    `${Math.round(f.fps)} i/s · ${Math.round(f.ms)} ms · ${f.model} · app v${APP_VERSION}, compteur v${COUNTER_VERSION}`,
     f.person?`Dernier refus : ${f.reject||"aucun"}`:"Corps non détecté"
   ].join("\n");
 }
@@ -481,17 +616,18 @@ function updateLive(){
   const s=state.session;if(!s)return;
   const total=countOn(dateKey(today));
   $("live-count").textContent=s.count;$("undo-rep").disabled=!s.count;
-  $("live-info").classList.toggle("hidden",s.test||!s.day);
-  if(s.day&&!s.test){$("live-total").textContent=total;$("live-target").textContent=s.day;setRing("live-ring",total/s.day);}
+  $("live-info").classList.toggle("hidden",s.test);
+  $("live-goal").classList.toggle("hidden",!s.day);$("live-total").textContent=total;
+  if(s.day&&!s.test){$("live-target").textContent=s.day;setRing("live-ring",total/s.day);}
 }
 function updateSave(){
   const s=state.session;if(!s)return;
-  const waiting=Object.values(state.queue).reduce((a,b)=>a+Math.max(0,b),0), el=$("camera-save");
-  el.dataset.state=s.error?"error":"";
+  const el=$("camera-save"), n=unsent(), error=state.saveError;
+  el.dataset.state=error&&n?"error":"";
   el.textContent=s.test?"Mode test : rien n’est ajouté à ton total."
-    :s.error?`${s.error.code==="permission-denied"?"Envoi refusé par Firebase, règles à republier.":"Pas de connexion."} ${plural(waiting,"pompe")} gardée${waiting>1?"s":""} sur ce téléphone.`
-    :!s.count?`Chaque pompe comptée s’ajoute toute seule ${s.day?"à ton total du jour":"au Podium"}.`
-    :waiting?"Ajout en cours…":"Tout est ajouté ✓";
+    :error&&n?`Pas encore enregistré : ${dbError(error)} Tes pompes sont gardées sur ce téléphone.`
+    :!s.count&&!n?`Chaque pompe s’ajoute partout : ${s.day?"Défi, ":""}groupes et Podium.`
+    :n||state.queue[dateKey(today)]?"Enregistrement…":"Enregistré partout ✓";
 }
 // Retour dans l'app : iOS a pu couper la caméra.
 function resumeCamera(){
@@ -500,24 +636,27 @@ function resumeCamera(){
 }
 function closeCamera(){
   state.counter?.stop();state.counter=null;state.session=null;keepScreenOn(false);
-  hide("camera-modal");document.body.classList.remove("no-scroll");refreshToday();
+  hide("camera-modal");document.body.classList.remove("no-scroll");refreshToday();reloadIfFree();
 }
-// Bouton Terminer ou croix : les pompes sont déjà en file, il ne reste qu'à finir l'envoi.
+// Bouton Terminer ou croix : on attend la confirmation de Firestore avant d'annoncer que c'est enregistré.
 async function finishSession(){
   const s=state.session;if(!s)return;
   const key=dateKey(today);
   closeCamera();renderHome();
   if(s.test){if(s.count)toast(`Test terminé : ${plural(s.count,"pompe")} détectée${s.count>1?"s":""}.`);return;}
-  if(!s.count){flushReps();return;}
-  const ok=await flushReps();render();
-  const total=countOn(key), goal=s.day&&total>=s.day;
-  toast(!ok?`Pas de connexion : ${plural(s.count,"pompe")} gardée${s.count>1?"s":""}, l’envoi reprendra tout seul.`
-    :`+${plural(s.count,"pompe")}${!s.day?" sur le Podium !":goal?" ! Objectif du jour atteint.":` ! Total du jour : ${total} / ${s.day}.`}`);
+  if(s.count)toast(`Enregistrement de ${plural(s.count,"pompe")}…`,20000);
+  const ok=await flushReps();
+  if(!state.user)return;
+  render();
+  if(!s.count)return;
+  const total=countOn(key);
+  if(!ok){toast(`${plural(s.count,"pompe")} gardée${s.count>1?"s":""} sur ce téléphone, pas encore enregistrée${s.count>1?"s":""}. Nouvel essai automatique.`,6000);return;}
+  toast(`+${plural(s.count,"pompe")} : ${destinations(s.day)} ✓ ${s.day?(total>=s.day?"Objectif du jour atteint !":`Total du jour : ${total} / ${s.day}.`):`Total du jour : ${total}.`}`,5000);
 }
 if(configured){
   onAuthStateChanged(auth,async user=>{
     if(user){try{await onLogin(user);}catch(e){toast(`Erreur de chargement : ${dbError(e)}`);}}
-    else{if(state.counter)closeCamera();state.user=null;state.groups=[];state.days={};state.queue={};state.podiumId=null;hide("app-screen");hide("profile-btn");hide("bottom-nav");document.body.classList.remove("has-nav");show("welcome-screen");}
+    else{if(state.counter)closeCamera();state.user=null;state.groups=[];state.groupIds=[];state.groupsAt=0;state.days={};state.queue={};state.saveError=null;state.refused=[];state.stale=false;state.podiumId=null;clearTimeout(flushTimer);hide("app-screen");hide("profile-btn");hide("bottom-nav");document.body.classList.remove("has-nav");show("welcome-screen");}
   });
 }else{
   $("firebase-warning").textContent="Avant de te connecter, configure Firebase dans firebase.js en suivant le guide README.md.";
